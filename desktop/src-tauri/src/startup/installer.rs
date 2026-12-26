@@ -3,22 +3,17 @@
 use super::{install, task::Registration, windows};
 use crate::Result;
 use std::ffi::OsStr;
-use std::os::windows::{
-    ffi::OsStrExt,
-    io::{AsRawHandle, FromRawHandle, OwnedHandle},
-};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use windows_sys::Win32::{
     Foundation::{HANDLE, HWND},
     Security::{
-        DuplicateTokenEx, EqualSid, GetTokenInformation, SecurityImpersonation,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-        TokenElevation, TokenPrimary, TokenUser,
+        EqualSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+        TokenUser,
     },
     System::Threading::{
-        CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken,
-        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     },
 };
 
@@ -69,6 +64,7 @@ fn migrate(remove: bool) -> Result<()> {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetShellWindow() -> HWND;
+    fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
     fn GetWindowThreadProcessId(window: HWND, pid: *mut u32) -> u32;
 }
 
@@ -104,7 +100,7 @@ fn user(token: &OwnedHandle, storage: &mut [usize; 64]) -> Result<*mut std::ffi:
     }
 }
 
-fn shell_token(restart: bool) -> Result<OwnedHandle> {
+fn shell_token() -> Result<OwnedHandle> {
     let mut pid = 0;
     // SAFETY: the OS supplies the shell window for this session. Open its
     // process for inspection only. No user-supplied PID or process name.
@@ -119,12 +115,7 @@ fn shell_token(restart: bool) -> Result<OwnedHandle> {
         }
         OwnedHandle::from_raw_handle(process)
     };
-    let access = if restart {
-        TOKEN_QUERY | TOKEN_DUPLICATE
-    } else {
-        TOKEN_QUERY
-    };
-    let desktop = token(shell.as_raw_handle(), access)?;
+    let desktop = token(shell.as_raw_handle(), TOKEN_QUERY)?;
     // SAFETY: this pseudo-handle is always valid and never closed.
     let installer = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
     let (mut a, mut b) = ([0usize; 64], [0usize; 64]);
@@ -140,60 +131,46 @@ fn shell_token(restart: bool) -> Result<OwnedHandle> {
 fn restart(path: &Path, shell: &OwnedHandle) -> Result<()> {
     let mut info = TOKEN_ELEVATION::default();
     let mut bytes = 0;
-    let mut handle = null_mut();
-    // SAFETY: use an unelevated primary token from the same interactive user.
-    // The restarted app can ask for its usual elevation on its own.
-    let primary = unsafe {
-        if GetTokenInformation(
+    // SAFETY: read one TOKEN_ELEVATION value from the verified shell.
+    // Ask Explorer to open the installed EXE as a normal desktop launch.
+    if unsafe {
+        GetTokenInformation(
             shell.as_raw_handle(),
             TokenElevation,
             (&raw mut info).cast(),
             size_of_val(&info) as u32,
             &mut bytes,
-        ) == 0
-            || info.TokenIsElevated != 0
-            || DuplicateTokenEx(
-                shell.as_raw_handle(),
-                TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_DUPLICATE,
-                null(),
-                SecurityImpersonation,
-                TokenPrimary,
-                &mut handle,
-            ) == 0
-        {
-            return Err(FAILED);
-        }
-        OwnedHandle::from_raw_handle(handle)
-    };
-    let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<_>>();
-    let exe = wide(path.as_os_str());
-    let cwd = wide(path.parent().ok_or(FAILED)?.as_os_str());
-    let start = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
-    };
-    let mut process = PROCESS_INFORMATION::default();
-    // SAFETY: explicit local app path and working directory are fixed, live
-    // UTF-16 buffers. No command line, inherited environment or shell parser.
-    unsafe {
-        if CreateProcessWithTokenW(
-            primary.as_raw_handle(),
-            0,
-            exe.as_ptr(),
-            null_mut(),
-            0,
-            null(),
-            cwd.as_ptr(),
-            &start,
-            &mut process,
-        ) == 0
-        {
-            return Err(FAILED);
-        }
-        drop(OwnedHandle::from_raw_handle(process.hProcess));
-        drop(OwnedHandle::from_raw_handle(process.hThread));
+        )
+    } == 0
+        || info.TokenIsElevated != 0
+    {
+        return Err(FAILED);
     }
-    Ok(())
+    let system = crate::health::system_dir().map_err(|_| FAILED)?;
+    let explorer = system.parent().ok_or(FAILED)?.join("explorer.exe");
+    std::process::Command::new(explorer)
+        .arg(path)
+        .current_dir(&system)
+        .spawn()
+        .map_err(|_| FAILED)?;
+    // Explorer delegates to the existing shell. Its exit code is not an
+    // acknowledgement. Wait for the single-instance plugin's hidden window.
+    use windows_sys::core::w;
+    for _ in 0..100 {
+        // SAFETY: both class and title are constant NUL-terminated strings.
+        if !unsafe {
+            FindWindowW(
+                w!("dev.wirepilot.desktop-sic"),
+                w!("dev.wirepilot.desktop-siw"),
+            )
+        }
+        .is_null()
+        {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    Err(FAILED)
 }
 
 fn execute(command: &OsStr) -> Result<()> {
@@ -201,7 +178,7 @@ fn execute(command: &OsStr) -> Result<()> {
         return Err(FAILED);
     }
     let exe = install::installed_image()?;
-    let shell = shell_token(command == "--installer-restart")?;
+    let shell = shell_token()?;
     if command == "--installer-restart" {
         restart(&exe, &shell)
     } else {
