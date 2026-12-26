@@ -1,0 +1,524 @@
+//! Only the explicit configuration editor receives secret text. Listing and
+//! status return safe descriptions and opaque handles. Diagnostics never quote input.
+use crate::Result;
+use serde::Serialize;
+use std::path::Path;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod clash;
+#[cfg(windows)]
+mod clipboard;
+#[cfg(target_os = "macos")]
+#[path = "imports/mac_clipboard.rs"]
+mod clipboard;
+#[cfg(any(windows, target_os = "macos"))]
+mod download;
+#[cfg(any(windows, target_os = "macos"))]
+mod formats;
+#[cfg(any(windows, target_os = "macos"))]
+mod hiddify;
+#[cfg(any(windows, target_os = "macos"))]
+mod installed;
+#[cfg(any(windows, target_os = "macos"))]
+mod labels;
+#[cfg(any(windows, target_os = "macos"))]
+mod share;
+#[cfg(any(windows, target_os = "macos"))]
+mod sqlite;
+#[cfg(target_os = "macos")]
+mod v2rayu;
+#[cfg(windows)]
+pub(crate) mod vault;
+#[cfg(target_os = "macos")]
+#[path = "imports/keychain.rs"]
+pub(crate) mod vault;
+#[cfg(any(windows, target_os = "macos"))]
+mod xray;
+#[cfg(any(windows, target_os = "macos"))]
+pub use vault::remove;
+
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Metadata {
+    // Transient header presence distinguishes an explicit unlimited quota
+    // from a missing header. Never part of persisted or public metadata.
+    #[serde(skip)]
+    has_usage: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upload: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expire: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct Stored {
+    id: String,
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    servers: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    #[serde(flatten)]
+    metadata: Metadata,
+}
+
+#[derive(Serialize)]
+pub struct Source {
+    #[serde(flatten)]
+    descriptor: Stored,
+    provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous: Option<String>,
+    active: bool,
+}
+
+#[derive(Serialize)]
+pub struct Node {
+    index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    country: Option<String>,
+    label: String,
+    vision: bool,
+    protocol: &'static str,
+}
+
+/// Return display metadata only. An index refers to a particular encrypted
+/// record, never to the current ordering of the source application's files.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn catalog(dir: &Path, id: &str) -> Result<Vec<Node>> {
+    let payload = vault::read(dir, id)?;
+    // Older single-link records kept the original fragment but no tags.
+    let original = if payload.tags.is_empty() && payload.kind == "vless" {
+        payload.link.as_deref().map(link_label)
+    } else {
+        None
+    };
+    Ok((0..payload.nodes.len())
+        .map(|index| {
+            let tag = payload.tags.get(index).or(original.as_ref());
+            let node = &payload.nodes[index];
+            Node {
+                vision: node["flow"] == "xtls-rprx-vision"
+                    || node["outbound"]["flow"] == "xtls-rprx-vision",
+                protocol: formats::protocol(node),
+                ..labels::node(index, tag.map(String::as_str).unwrap_or_default())
+            }
+        })
+        .collect())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn catalog(_: &Path, _: &str) -> Result<Vec<Node>> {
+    Err("vault_failed")
+}
+
+// Labels and country flags can coincide. Match the actual endpoint inside
+// Rust, including its access parameters, without returning any of it to JS.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn match_node(
+    dir: &Path,
+    previous: &str,
+    selected: usize,
+    current: &str,
+) -> Result<Option<usize>> {
+    let old = vault::read(dir, previous)?;
+    let new = vault::read(dir, current)?;
+    let Some(node) = old.nodes.get(selected) else {
+        return Ok(None);
+    };
+    Ok(new.nodes.iter().position(|n| n == node))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn match_node(_: &Path, _: &str, _: usize, _: &str) -> Result<Option<usize>> {
+    Err("vault_failed")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub type Discovery = Vec<Source>;
+
+#[cfg(target_os = "macos")]
+#[derive(Serialize)]
+pub struct Discovery {
+    sources: Vec<Source>,
+    warnings: Vec<&'static str>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn discover(dir: &Path, legacy: Vec<String>) -> Result<Discovery> {
+    let scan = installed::read()?;
+    let sources = match_legacy(dir, legacy, scan.rows)?;
+    #[cfg(target_os = "macos")]
+    return Ok(Discovery {
+        sources,
+        warnings: scan.warnings,
+    });
+    #[cfg(windows)]
+    Ok(sources)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn match_legacy(
+    dir: &Path,
+    legacy: Vec<String>,
+    mut rows: Vec<(Source, Payload)>,
+) -> Result<Vec<Source>> {
+    if legacy.len() > wirepilot::MAX_PROFILES {
+        return Err(hiddify::FAILED);
+    }
+    // Only the explicit app scan searches for previous imports. Require
+    // a one-to-one match, even if a repeated subscription has the same URL.
+    let mut matched = vec![0usize; rows.len()];
+    for id in legacy {
+        let Ok(old) = vault::read(dir, &id) else {
+            continue;
+        };
+        if old.origin.is_some() {
+            continue;
+        }
+        let mut candidates = Vec::new();
+        for (i, (_, current)) in rows.iter().enumerate() {
+            let same = old.kind == current.kind
+                && match old.kind.as_str() {
+                    "subscription" => old.link.is_some() && old.link == current.link,
+                    _ => !old.nodes.is_empty() && old.nodes == current.nodes,
+                };
+            if same {
+                matched[i] += 1;
+                candidates.push(i);
+            }
+        }
+        if let [i] = candidates.as_slice() {
+            rows[*i].0.previous = Some(id);
+        }
+    }
+    for (i, (source, _)) in rows.iter_mut().enumerate() {
+        if matched[i] != 1 {
+            source.previous = None;
+        }
+    }
+    Ok(rows.into_iter().map(|(source, _)| source).collect())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save(dir: &Path, link: Option<String>, source: Option<String>) -> Result<Stored> {
+    let payload = match (link, source) {
+        (Some(text), None) => Payload::input(&text)?,
+        (None, Some(id)) => installed::read()?
+            .rows
+            .into_iter()
+            .find(|(source, _)| source.descriptor.id == id)
+            .map(|(_, payload)| payload)
+            .ok_or("source_missing")?,
+        _ => return Err(INVALID),
+    };
+    vault::write(dir, &payload.resolve()?)
+}
+
+// Do not return clipboard contents or expose a general clipboard-read API.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn from_clipboard(dir: Option<&Path>) -> Result<Stored> {
+    let payload = Payload::input(&clipboard::one_link()?)?;
+    match dir {
+        Some(dir) => vault::write(dir, &payload.resolve()?),
+        None => Ok(payload.describe(String::new())),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn from_clipboard(_: Option<&Path>) -> Result<Stored> {
+    Err("clipboard_unavailable")
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn discover(_: &Path, _: Vec<String>) -> Result<Vec<Source>> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn save(_: &Path, _: Option<String>, _: Option<String>) -> Result<Stored> {
+    Err("vault_failed")
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn remove(_: &Path, _: &str) -> Result<()> {
+    Err("vault_failed")
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+const INVALID: &str = "invalid_link";
+#[cfg(any(windows, target_os = "macos"))]
+const UNSUPPORTED: &str = "unsupported_link";
+#[cfg(any(windows, target_os = "macos"))]
+const MAX_LINK: usize = 8192;
+#[cfg(any(windows, target_os = "macos"))]
+const MAX_DOCUMENT: usize = 2 * 1024 * 1024;
+
+#[cfg(windows)]
+use crate::local::local_path;
+#[cfg(target_os = "macos")]
+use installed::local_path;
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Default, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Payload {
+    kind: String,
+    // Preserve the exact URL including any encoded token, query order and label.
+    link: Option<String>,
+    // Only validated, explicitly projected outbounds. Never a whole provider file.
+    nodes: Vec<serde_json::Value>,
+    // Original display tags are encrypted alongside the nodes and never
+    // passed directly to the UI. Older 0.2 records did not have this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    // Stored under DPAPI or with a per-record Keychain key. Never pass
+    // this body into the manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raw: Option<String>,
+    #[serde(default)]
+    metadata: Metadata,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn read_node(dir: &Path, id: &str, index: usize) -> Result<serde_json::Value> {
+    vault::read(dir, id)?
+        .nodes
+        .into_iter()
+        .nth(index)
+        .ok_or("missing_nodes")
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn link_label(link: &str) -> String {
+    link.split_once('#')
+        .and_then(|(_, fragment)| {
+            percent_encoding::percent_decode_str(fragment)
+                .decode_utf8()
+                .ok()
+        })
+        .map(|name| name.into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn single_vless(text: &str) -> bool {
+    !text.contains(['\n', '\r'])
+        && text.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("vless") || scheme.eq_ignore_ascii_case("svless")
+        })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Payload {
+    fn checked(self) -> Result<Self> {
+        if !matches!(self.kind.as_str(), "vless" | "subscription" | "config")
+            || (self.kind == "vless" && self.nodes.len() != 1)
+            || (!self.tags.is_empty() && self.tags.len() != self.nodes.len())
+            || self
+                .nodes
+                .iter()
+                .any(|node| !wirepilot::Profile::valid_provider(node))
+        {
+            return Err("vault_failed");
+        }
+        Ok(self)
+    }
+
+    fn describe(&self, id: String) -> Stored {
+        Stored {
+            id,
+            kind: self.kind.clone(),
+            servers: (!self.nodes.is_empty()).then_some(self.nodes.len()),
+            origin: self.origin.clone(),
+            metadata: self.metadata.clone(),
+        }
+    }
+
+    // Parsing is offline. Only save, clipboard import and explicit refresh
+    // are allowed to load a single top-level HTTPS subscription.
+    fn input(text: &str) -> Result<Self> {
+        if text.len() > MAX_DOCUMENT {
+            return Err(INVALID);
+        }
+        let Some(value) = formats::trim(text).strip_prefix("v2raytun://import/") else {
+            return Self::parse(text);
+        };
+        // Decode the outer link only. A plain nested URL must keep its exact
+        // query and escapes, including any encoded subscription credential.
+        if value.contains("://") {
+            return Self::parse(value);
+        }
+        let decoded = percent_encoding::percent_decode_str(value)
+            .decode_utf8()
+            .map_err(|_| INVALID)?;
+        Self::parse(&decoded)
+    }
+
+    fn parse(text: &str) -> Result<Self> {
+        if text.len() > MAX_DOCUMENT || text.contains('\0') {
+            return Err(INVALID);
+        }
+        let trimmed = formats::trim(text);
+        if !trimmed.contains(['\n', '\r'])
+            && trimmed
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
+            download::url(trimmed)?;
+            return Ok(Self {
+                kind: "subscription".into(),
+                link: Some(trimmed.into()),
+                ..Self::default()
+            });
+        }
+        let mut payload = formats::document(text)?;
+        if single_vless(trimmed) && payload.nodes.len() == 1 {
+            payload.kind = "vless".into();
+            payload.link = Some(trimmed.into());
+        }
+        Ok(payload)
+    }
+
+    fn resolve(self) -> Result<Self> {
+        if self.nodes.is_empty() && self.kind == "subscription" {
+            return self.fetched();
+        }
+        Ok(self)
+    }
+
+    fn fetched(&self) -> Result<Self> {
+        if self.kind != "subscription" {
+            return Err("source_missing");
+        }
+        let (body, headers) = download::fetch(self.link.as_deref().ok_or("source_missing")?)?;
+        let mut payload = self.replaced(&body)?;
+        payload.metadata.apply_headers(headers);
+        Ok(payload)
+    }
+
+    fn replaced(&self, text: &str) -> Result<Self> {
+        let mut updated = formats::document(text)?;
+        updated.origin = self.origin.clone();
+        if self.kind == "subscription" {
+            updated.kind = "subscription".into();
+            updated.link = self.link.clone();
+        } else if self.kind == "vless"
+            && updated.nodes.len() == 1
+            && single_vless(formats::trim(text))
+        {
+            updated.kind = "vless".into();
+            updated.link = Some(formats::trim(text).into());
+        }
+        Ok(updated)
+    }
+
+    // Before the editor existed we only persisted projected nodes. Recover
+    // local Hiddify data by stable origin, with no writes or network lookup.
+    #[cfg(windows)]
+    fn with_legacy_source(mut self) -> Self {
+        if self.raw.is_none()
+            && self.origin.is_some()
+            && let Ok(rows) = hiddify::read()
+            && let Some((_, source)) = rows
+                .into_iter()
+                .find(|(_, p)| self.origin == p.origin && self.link == p.link)
+        {
+            self.metadata.fill_from(source.metadata);
+            if source.nodes == self.nodes
+                || (!self.nodes.is_empty()
+                    && source
+                        .nodes
+                        .iter()
+                        .filter(|n| n["type"] == "vless")
+                        .eq(self.nodes.iter()))
+            {
+                self.raw = source.raw;
+            }
+        }
+        self
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with_legacy_source(self) -> Self {
+        self
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn metadata(dir: &Path, id: &str) -> Result<Stored> {
+    let payload = vault::read(dir, id)?;
+    #[cfg(windows)]
+    let mut payload = payload;
+    #[cfg(windows)]
+    if payload.raw.is_none()
+        && let Some(local) = hiddify::metadata(&payload)
+    {
+        payload.metadata.fill_from(local);
+    }
+    Ok(payload.describe(id.into()))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn config_text(dir: &Path, id: &str) -> Result<String> {
+    let payload = vault::read(dir, id)?.with_legacy_source();
+    if let Some(raw) = payload.raw {
+        // Keep the original encrypted body, but let users edit the text
+        // inside a Base64 subscription rather than a wall of encoded bytes.
+        return Ok(formats::decoded_document(&raw).unwrap_or(raw));
+    }
+    if payload.kind == "vless"
+        && let Some(link) = payload.link
+    {
+        return Ok(link);
+    }
+    formats::export(&payload)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn edit_config(dir: &Path, id: &str, text: &str) -> Result<Stored> {
+    let old = vault::read(dir, id)?.with_legacy_source();
+    let mut payload = old.replaced(text)?;
+    payload.metadata.fill_from(old.metadata);
+    vault::write(dir, &payload)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn refresh(dir: &Path, id: &str) -> Result<Stored> {
+    let old = vault::read(dir, id)?;
+    let mut payload = old.fetched()?;
+    // A provider may omit usage headers in a subsequent response. Avoid
+    // presenting stale counters with a newly downloaded configuration.
+    payload.metadata.title = payload.metadata.title.or(old.metadata.title);
+    vault::write(dir, &payload)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn metadata(_: &Path, _: &str) -> Result<Stored> {
+    Err("vault_failed")
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn config_text(_: &Path, _: &str) -> Result<String> {
+    Err("vault_failed")
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn edit_config(_: &Path, _: &str, _: &str) -> Result<Stored> {
+    Err("vault_failed")
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn refresh(_: &Path, _: &str) -> Result<Stored> {
+    Err("vault_failed")
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod tests;

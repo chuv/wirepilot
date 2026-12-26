@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+[[ "$3" == / ]] || exit 1
+job=/Library/LaunchDaemons/dev.wirepilot.vpn.plist
+if /bin/launchctl print system/dev.wirepilot.vpn >/dev/null 2>&1; then
+    /bin/launchctl bootout system "$job"
+fi
+/bin/launchctl bootstrap system "$job"

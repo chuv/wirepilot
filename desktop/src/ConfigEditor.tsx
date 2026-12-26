@@ -1,0 +1,340 @@
+import { useEffect, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import { Eye, EyeOff, KeyRound, RefreshCw, Save } from 'lucide-react'
+import { Modal } from './Forms'
+import { serverList } from './Servers'
+import type { Provider, SourceKind } from './model'
+import { problem, type Pilot } from './usePilot'
+import './providerDetails.css'
+
+type Quota = Pick<Provider, 'upload' | 'download' | 'total' | 'expire' | 'skipped'>
+export interface Stored extends Quota {
+  id: string
+  kind: SourceKind
+  servers?: number
+  origin?: string
+  title?: string
+}
+
+function counter(value?: number) {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+// Explicit projection. A source may acquire sensitive fields in future versions.
+export function quota(value: Quota): Quota {
+  return {
+    upload: counter(value.upload),
+    download: counter(value.download),
+    total: counter(value.total),
+    expire: counter(value.expire),
+    skipped: counter(value.skipped),
+  }
+}
+
+function bytes(value: number) {
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ']
+  let i = 0
+  while (value >= 1024 && i < units.length - 1) {
+    i++
+    value /= 1024
+  }
+  return value.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ' + units[i]
+}
+
+export function SubscriptionInfo({ item }: { item: Provider }) {
+  const [saved, setSaved] = useState<{ id: string; data: Quota }>()
+  useEffect(() => {
+    const id = item.sourceId
+    if (!id) return
+    let active = true
+    void invoke<Stored>('source_metadata', { id })
+      .then((data) => {
+        if (active && data.id === id) setSaved({ id, data: quota(data) })
+      })
+      .catch(() => {
+        /* The saved summary remains available if a copy is offline. */
+      })
+    return () => {
+      active = false
+    }
+  }, [item.sourceId])
+  const { upload, download, total, expire, skipped } =
+    saved && saved.id === item.sourceId ? saved.data : quota(item)
+  const used = upload === undefined && download === undefined ? undefined : (upload ?? 0) + (download ?? 0)
+  const end = expire && expire <= 8_640_000_000_000 ? new Date(expire * 1000) : undefined
+  const expired = !!end && end.getTime() <= Date.now()
+  const parts: string[] = []
+  if (end) parts.push((expired ? 'Истекла ' : 'До ') + end.toLocaleDateString('ru-RU'))
+  if (used !== undefined && (used > 0 || total))
+    parts.push((total ? '' : 'Использовано ') + bytes(used) + (total ? ' из ' + bytes(total) : ''))
+  else if (total) parts.push('Лимит ' + bytes(total))
+  if (skipped) parts.push('Пропущено серверов — ' + skipped)
+  if (!parts.length) return null
+  const warning = expired || !!skipped || !!(total && used !== undefined && used >= total)
+  const label = parts.join(' · ')
+  return (
+    <small className={'subscription-info' + (warning ? ' warn' : '')} title={label}>
+      {label}
+      {!!total && used !== undefined && (
+        <progress value={Math.min(used, total)} max={total} aria-label="Расход трафика" />
+      )}
+    </small>
+  )
+}
+
+type Props = { p: Pilot; item: Provider; close: () => void }
+export function ConfigEditor({ p, item, close }: Props) {
+  // Keep the content in the editor only, outside React state, storage and logs.
+  const field = useRef<HTMLTextAreaElement>(null)
+  const [visible, show] = useState(false)
+  const [dirty, mark] = useState(false)
+  const [busy, wait] = useState<'load' | 'save' | 'refresh'>()
+  const [error, fail] = useState('')
+  const [confirm, ask] = useState<'discard' | 'refresh'>()
+  const id = item.sourceId
+  const active = p.activeSource(item.id)
+  const locked = !!busy || !!p.busy || p.ciscoBusy || p.editingLocked
+  useEffect(() => {
+    const el = field.current
+    return () => {
+      if (el) el.value = ''
+    }
+  }, [])
+  function clear() {
+    if (field.current) field.current.value = ''
+    show(false)
+    mark(false)
+    ask(undefined)
+  }
+  function dismiss() {
+    if (busy) return
+    if (dirty) {
+      show(false)
+      ask('discard')
+      return
+    }
+    clear()
+    close()
+  }
+  async function reveal() {
+    if (busy || !id || !p.desktop) return
+    if (dirty) {
+      show(true)
+      return
+    }
+    fail('')
+    wait('load')
+    try {
+      const config = await invoke<string>('config_text', { id })
+      if (!config?.trim()) throw Error('missing_nodes')
+      if (field.current) field.current.value = config
+      show(true)
+    } catch (e) {
+      fail(problem(e))
+    } finally {
+      wait(undefined)
+    }
+  }
+  async function remove(source: string) {
+    try {
+      await invoke('remove_source', { id: source })
+      return true
+    } catch {
+      return false
+    }
+  }
+  async function apply(action: 'save' | 'refresh') {
+    if (locked || !id || !p.desktop) return
+    fail('')
+    ask(undefined)
+    wait(action)
+    let created: string | undefined
+    let reset = false
+    let skipped = 0
+    try {
+      if (action === 'save' && (!visible || !field.current?.value.trim())) throw Error('missing_nodes')
+      if (action === 'save' && new TextEncoder().encode(field.current!.value).length > 2 * 1024 * 1024) {
+        fail('Размер конфигурации превышает 2 МБ.')
+        wait(undefined)
+        return
+      }
+      const stored =
+        action === 'save'
+          ? await invoke<Stored>('edit_config', { id, text: field.current!.value })
+          : await invoke<Stored>('refresh_source', { id })
+      if (!stored.id || p.config.providers.some((x) => x.sourceId === stored.id)) throw Error('vault_failed')
+      created = stored.id
+      const next: Provider = {
+        ...item,
+        ...quota(stored),
+        sourceId: stored.id,
+        origin: stored.origin ?? item.origin,
+        kind: stored.kind,
+        servers: stored.servers,
+      }
+      const list = await serverList(next, false)
+      if (!list.length || list.length !== stored.servers) throw Error('missing_nodes')
+      const previous = item.servers
+        ? await invoke<number | null>('match_node', {
+            previous: id,
+            selected: item.selected,
+            current: stored.id,
+          })
+        : null
+      const node = list.find((x) => x.index === previous) ?? list[0]
+      reset = !!item.servers && previous !== node.index
+      next.selected = node.index
+      next.country = node.country ?? 'local'
+      skipped = next.skipped ?? 0
+      if (!(await p.replaceProvider(next))) {
+        // The new copy is active in memory but the old one is still needed
+        // by the saved startup plan. Keep both encrypted sources.
+        clear()
+        close()
+        return
+      }
+    } catch (e) {
+      fail(
+        created && !(await remove(created))
+          ? 'Не удалось удалить временную зашифрованную копию.'
+          : problem(e),
+      )
+      wait(undefined)
+      return
+    }
+    clear()
+    const removed = await remove(id)
+    if (!removed) p.notify('Изменения сохранены. Не удалось удалить старую зашифрованную копию.', true)
+    else if (reset) p.notify('Прежний узел изменился. Выбран первый сервер в списке.', true)
+    else if (skipped) p.notify('Конфигурация сохранена. Пропущено серверов — ' + skipped, true)
+    // Replacing a live provider already reports the connectivity check.
+    else if (!active) p.notify(action === 'save' ? 'Локальная конфигурация сохранена' : 'Подписка обновлена')
+    close()
+  }
+  return (
+    <Modal title={'Конфигурация · ' + item.title} close={dismiss}>
+      <div className="config-editor">
+        <SubscriptionInfo item={item} />
+        {!visible && (
+          <div className="config-privacy">
+            <KeyRound size={20} />
+            <span>
+              <b>Конфигурация может содержать ключи и пароли</b>
+              <small>
+                Открой её, только если никто не видит экран. Правки сохраняются на этом компьютере.
+              </small>
+            </span>
+          </div>
+        )}
+        <textarea
+          hidden={!visible}
+          ref={field}
+          disabled={!!busy}
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          autoCapitalize="off"
+          translate="no"
+          aria-label="Текст конфигурации"
+          onChange={() => mark(true)}
+        />
+        {visible && (
+          <small>Проверь изменения перед сохранением. Оригинал у провайдера останется прежним.</small>
+        )}
+        {!visible && dirty && !confirm && <small>В редакторе есть несохранённые изменения.</small>}
+        {active && (
+          <small className="warn">
+            При сохранении или обновлении прокси переподключится. Открытые соединения могут прерваться.
+          </small>
+        )}
+        {p.editingLocked && (
+          <small className="warn">
+            Для изменения конфигурации{' '}
+            {p.hasInterception ? 'восстанови перехват или заверши сессию.' : 'заверши сессию.'}
+          </small>
+        )}
+        {error && (
+          <small className="warn" role="alert">
+            {error}
+          </small>
+        )}
+        {confirm ? (
+          <>
+            <small className="warn">
+              {confirm === 'refresh'
+                ? 'Загрузить подписку заново? Локальные правки заменятся данными провайдера.'
+                : 'Закрыть без сохранения изменений?'}
+            </small>
+            <footer>
+              <button type="button" className="secondary" onClick={() => ask(undefined)}>
+                Отмена
+              </button>
+              {confirm === 'refresh' ? (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={locked}
+                  onClick={() => void apply('refresh')}
+                >
+                  Обновить
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    clear()
+                    close()
+                  }}
+                >
+                  Закрыть без сохранения
+                </button>
+              )}
+            </footer>
+          </>
+        ) : (
+          <footer>
+            {!visible && item.kind === 'subscription' && (
+              <button type="button" className="secondary" disabled={locked} onClick={() => ask('refresh')}>
+                <RefreshCw size={15} />
+                {busy === 'refresh' ? 'Обновляю…' : 'Обновить подписку'}
+              </button>
+            )}
+            {!visible ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={!!busy || !id || !p.desktop}
+                onClick={() => void reveal()}
+              >
+                <Eye size={16} />
+                {busy === 'load' ? 'Читаю…' : 'Показать конфиг'}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!!busy}
+                  onClick={() => (dirty ? show(false) : clear())}
+                >
+                  <EyeOff size={16} />
+                  Скрыть
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!dirty || locked}
+                  onClick={() => void apply('save')}
+                >
+                  <Save size={16} />
+                  {busy === 'save' ? 'Сохраняю…' : 'Сохранить локально'}
+                </button>
+              </>
+            )}
+          </footer>
+        )}
+      </div>
+    </Modal>
+  )
+}

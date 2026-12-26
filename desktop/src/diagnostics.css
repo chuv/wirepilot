@@ -1,0 +1,70 @@
+.network-history {
+  padding-top: 18px;
+  padding-bottom: 20px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.diagnostic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-bottom: 8px;
+}
+.diagnostic-actions strong {
+  margin-right: auto;
+  font-size: 16px;
+}
+.diagnostic-actions label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.diagnostic-actions input {
+  width: 14px;
+  height: 14px;
+  accent-color: #46dabf;
+}
+.diagnostic-lines {
+  margin-top: 10px;
+  max-height: 325px;
+  overflow: auto;
+  user-select: text;
+}
+.diagnostic-lines > div {
+  display: grid;
+  grid-template-columns: 115px 1fr minmax(40px, auto);
+  gap: 8px;
+  padding: 8px 4px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.55;
+}
+.diagnostic-lines time,
+.network-history small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.diagnostic-lines code {
+  max-width: 192px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--accent);
+}
+.diagnostic-lines .diagnostic-error code {
+  color: #e3993b;
+}
+.diagnostic-lines time {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 740px) {
+  .diagnostic-lines > div {
+    grid-template-columns: 1fr auto;
+  }
+  .diagnostic-lines span {
+    grid-row: 2;
+    grid-column: 1/3;
+  }
+}

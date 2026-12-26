@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.wirepilot.vpn</string>
+  <key>ProgramArguments</key>
+  <array><string>/Library/PrivilegedHelperTools/dev.wirepilot.vpn/wp-controller</string></array>
+  <key>inetdCompatibility</key><dict><key>Wait</key><false/></dict>
+  <key>Sockets</key>
+  <dict>
+    <key>Listeners</key>
+    <dict>
+      <key>SockType</key><string>stream</string>
+      <key>SockPathName</key><string>/private/var/run/dev.wirepilot.vpn.sock</string>
+      <key>SockPathMode</key><integer>438</integer>
+    </dict>
+  </dict>
+  <key>ProcessType</key><string>Background</string>
+  <key>ThrottleInterval</key><integer>2</integer>
+</dict>
+</plist>

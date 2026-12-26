@@ -1,0 +1,743 @@
+/* Compact controls for the secondary views and modal editors. */
+.narrow-mode {
+  display: none;
+}
+.option,
+.log-row {
+  min-height: 60px;
+  border-top: 1px solid var(--rowline);
+  gap: 20px;
+  padding: 15px 0;
+  color: #e3e7ed;
+  font-size: 14px;
+}
+.option small,
+.mode-list small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.55;
+  max-width: 575px;
+}
+.log-row {
+  gap: 12px;
+}
+.log-row .lucide {
+  width: 17px;
+}
+.log-row time {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 38px 20px 50px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.empty p {
+  max-width: 320px;
+}
+.toast,
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  font-size: 13px;
+  border-radius: 11px;
+  background: #1a222b;
+  border: 1px solid #2e3b49;
+  color: #bbcadc;
+}
+.notice .lucide {
+  color: #8eabc8;
+}
+.toast {
+  pointer-events: none;
+  position: fixed;
+  bottom: 22px;
+  right: 28px;
+  max-width: min(400px, 90vw);
+  border-color: #37524e;
+  box-shadow: 0 8px 36px #060b11b3;
+  color: var(--text);
+  background: #1b292b;
+  z-index: 5;
+}
+.toast > svg {
+  color: var(--accent);
+}
+.toast button {
+  pointer-events: auto;
+  padding: 3px;
+  color: var(--quiet);
+  margin-left: 4px;
+  border-radius: 5px;
+}
+.toast.error,
+.warning {
+  background: #332224;
+  border-color: #653f46;
+}
+.toast.error > svg,
+.warning,
+form [role='alert'] {
+  color: var(--danger);
+}
+.warn {
+  color: #eab667;
+}
+dialog {
+  width: 494px;
+  max-width: calc(100vw - 28px);
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  background: #171c23;
+  color: var(--text);
+  border-radius: 17px;
+  border: 1px solid #353d49;
+  box-shadow: 0 30px 90px #0008;
+  scrollbar-width: thin;
+}
+dialog::backdrop {
+  background: #03060bb8;
+  backdrop-filter: blur(4px);
+}
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+.dialog-core {
+  padding: 22px 24px;
+}
+.dialog-core header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.dialog-core h2 {
+  font-size: 20px;
+}
+.dialog-core header .icon-btn {
+  margin-right: -5px;
+}
+.dialog-core .explain {
+  font-size: 13px;
+  color: #aab6c6;
+  margin: -4px 0 20px;
+}
+.dialog-core .info:last-child {
+  margin-bottom: 5px;
+}
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+form label,
+.field {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  line-height: 1.45;
+  font-size: 13px;
+  font-weight: 510;
+  color: #cdd4df;
+}
+label input,
+label select,
+.field .target {
+  color: #f0f3f6;
+}
+.target:not(.compact) .lucide-chevron-down {
+  margin-left: auto;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+}
+form .option {
+  min-height: 38px;
+  padding: 12px 0 0;
+  font-size: 13px;
+}
+form [role='alert'] {
+  font-size: 12px;
+}
+footer {
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 9px;
+}
+.delete {
+  margin-right: auto;
+  color: var(--danger);
+}
+.picker-heading {
+  font-size: 13px;
+}
+.picker {
+  max-height: clamp(150px, 30vh, 268px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: -7px;
+}
+.picker p {
+  padding: 24px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--dim);
+}
+.picker button,
+.chosen,
+.mode-list button {
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  border-radius: 10px;
+  text-align: left;
+  border: 1px solid transparent;
+  min-width: 0;
+}
+.picker .app-icon {
+  width: 28px;
+  height: 28px;
+}
+.picker button b,
+.chosen b {
+  font-weight: 550;
+  font-size: 13px;
+}
+.picker button small {
+  font-size: 11.5px;
+}
+.picker button div,
+.chosen div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  flex: 1;
+}
+.picker button div small,
+.picker button div b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker button:hover:not(:disabled),
+.mode-list button:hover:not(:disabled) {
+  background: #222a34;
+}
+.picker button[aria-pressed='true'],
+.mode-list button.selected {
+  background: #172d2c;
+  border-color: #295b52;
+}
+.picker button > svg,
+.mode-list button.selected > svg {
+  color: var(--accent);
+}
+.picker button[disabled] .app-icon,
+.picker button[disabled] small {
+  opacity: 0.85;
+}
+.chosen {
+  border-color: #35414f;
+  background: #1c242e;
+  padding: 13px;
+}
+.chosen div span,
+.path {
+  color: var(--quiet);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.mode-list {
+  display: grid;
+  gap: 7px;
+}
+.mode-list button {
+  padding: 14px;
+  background: #1c222b;
+  gap: 15px;
+  border-color: #2d3542;
+}
+.mode-list button span {
+  flex: 1;
+}
+.mode-list button > svg {
+  color: var(--quiet);
+}
+.mode-list small {
+  color: #b0bbca;
+}
+@media (min-width: 1450px) {
+  :root {
+    --side-w: 232px;
+    --gap: 22px;
+    --inset: 26px;
+  }
+  .hero-content {
+    padding: 32px;
+  }
+  .provider-row,
+  .rule {
+    min-height: 68px;
+  }
+  .cisco-id {
+    padding-block: 18px;
+  }
+}
+@media (max-height: 890px) and (min-width: 800px) {
+  :root {
+    --gap: 16px;
+  }
+  main {
+    padding-block: 22px;
+  }
+  .brand {
+    padding-block: 24px 30px;
+  }
+  .hero-content {
+    padding-block: 22px;
+  }
+  .panel-title {
+    min-height: 55px;
+  }
+  .cisco-id {
+    padding-block: 13px;
+  }
+  .data-rows {
+    padding-block: 7px 10px;
+  }
+  .data-rows > div {
+    min-height: 33px;
+  }
+  .provider-row {
+    min-height: 61px;
+  }
+  .rule {
+    min-height: 56px;
+  }
+  .identity {
+    padding-block: 7px;
+  }
+}
+@media (max-height: 800px) and (min-width: 800px) {
+  :root {
+    --gap: 14px;
+  }
+  main {
+    padding-block: 18px;
+  }
+  .hero-content {
+    padding-block: 18px;
+  }
+  .address {
+    font-size: 30px;
+    margin: 6px 0 12px;
+  }
+  .panel-title {
+    min-height: 48px;
+  }
+  .provider-row {
+    min-height: 56px;
+  }
+  .cisco-id {
+    padding-block: 10px;
+  }
+  .data-rows {
+    padding-block: 5px 9px;
+  }
+  .data-rows > div {
+    min-height: 28px;
+  }
+  .rule {
+    min-height: 50px;
+  }
+  .names {
+    gap: 1px;
+  }
+  .identity {
+    padding-block: 5px;
+  }
+}
+@media (max-width: 1110px) {
+  :root {
+    --side-w: 190px;
+    --inset: 18px;
+  }
+  aside {
+    padding-inline: 10px;
+  }
+  main {
+    padding-inline: 23px;
+  }
+  .mode-btn {
+    gap: 7px;
+  }
+  .mode-btn b {
+    font-size: 12px;
+  }
+  .provider-row {
+    gap: 13px;
+  }
+  .overview {
+    grid-template-columns: minmax(0, 1.26fr) minmax(295px, 1fr);
+  }
+  .detail {
+    grid-template-columns: minmax(305px, 0.93fr) minmax(0, 1.2fr);
+  }
+  .hero-content {
+    padding-inline: 22px;
+  }
+  .hero-target {
+    max-width: 144px;
+  }
+}
+@media (max-width: 970px) {
+  :root {
+    --side-w: 72px;
+    --gap: 14px;
+  }
+  aside {
+    padding-inline: 12px;
+  }
+  .brand {
+    font-size: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  nav button {
+    position: relative;
+    justify-content: center;
+    padding: 0;
+  }
+  nav button > span,
+  .mode-btn > span:nth-child(2),
+  .mode-btn > .lucide {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  nav .dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+  }
+  .mode-btn {
+    justify-content: center;
+  }
+  .map {
+    width: 61%;
+  }
+}
+@media (min-width: 796px) and (max-width: 970px) {
+  .narrow-mode {
+    display: block;
+    margin-right: auto;
+    background: #232932;
+    color: #c9d3e2;
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11px;
+  }
+}
+@media (max-width: 795px) {
+  :root {
+    --side-w: 0px;
+    --inset: 17px;
+  }
+  aside {
+    width: 100%;
+    height: 64px;
+    position: sticky;
+    top: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding-inline: 15px;
+  }
+  .brand {
+    padding: 0 8px 0 0;
+  }
+  .brand-icon {
+    width: 27px;
+  }
+  .side-bottom,
+  nav {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    padding: 0;
+    margin: 0;
+    gap: 4px;
+  }
+  nav button {
+    width: 40px;
+    height: 38px;
+  }
+  .side-bottom {
+    margin-left: auto;
+  }
+  .mode-btn {
+    width: auto;
+    padding: 0;
+    margin: 0;
+    border: 0;
+  }
+  .mode-btn > span:nth-child(2) {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+  .mode-btn small,
+  .mode-btn > svg {
+    display: none;
+  }
+  main {
+    padding: 20px 18px 32px;
+  }
+  .overview {
+    grid-template-columns: 1fr;
+  }
+  .hero-content {
+    padding: 21px;
+  }
+  .map {
+    width: 58%;
+    opacity: 0.74;
+  }
+  .rule-grid {
+    grid-template-columns: minmax(0, 1fr) 170px 72px 31px;
+  }
+  .top h1 {
+    font-size: 23px;
+  }
+  .panel-title:has(.tools) {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 15px 0;
+  }
+  .panel-title .tools .search {
+    max-width: none;
+    flex: 1;
+  }
+  .provider-row {
+    gap: 11px;
+  }
+}
+@media (max-width: 595px) {
+  aside {
+    height: 55px;
+    gap: 4px;
+    padding-inline: 8px;
+    justify-content: space-between;
+  }
+  .brand {
+    display: none;
+  }
+  .side-bottom,
+  nav {
+    gap: 2px;
+  }
+  nav button {
+    width: 34px;
+    height: 35px;
+  }
+  .side-bottom nav button:nth-child(2),
+  .mode-btn .mode-icon {
+    display: none;
+  }
+  .mode-btn {
+    padding: 7px 5px;
+    background: #212732;
+    border-radius: 6px;
+    gap: 0;
+  }
+  .mode-btn b {
+    font-size: 10px;
+  }
+  main {
+    padding: 16px 12px 24px;
+  }
+  .top {
+    margin-bottom: 0;
+    gap: 6px;
+  }
+  .tools {
+    gap: 6px;
+  }
+  .primary,
+  .secondary {
+    font-size: 12px;
+    padding-inline: 10px;
+  }
+  .top h1 {
+    font-size: 21px;
+  }
+  .hero-content {
+    padding: 20px 16px;
+  }
+  .map {
+    opacity: 0.46;
+    width: 76%;
+    mask-image: linear-gradient(90deg, transparent 0%, #000 85%);
+  }
+  .address {
+    font-size: 26px;
+  }
+  .hero-target {
+    max-width: 132px;
+  }
+  .hero-bottom {
+    gap: 5px;
+  }
+  .hero-bottom .divider {
+    margin: 0 4px;
+  }
+  .hero-top {
+    font-size: 12px;
+  }
+  .provider-row .identity {
+    gap: 9px;
+  }
+  .provider-row .flag,
+  .app-icon {
+    width: 27px;
+    height: 27px;
+  }
+  .names b {
+    font-size: 13px;
+  }
+  .names small {
+    font-size: 11px;
+  }
+  .panel-title {
+    min-height: 54px;
+  }
+  h2 {
+    font-size: 15px;
+    gap: 6px;
+  }
+  .panel-title .text-btn {
+    font-size: 12px;
+    gap: 3px;
+  }
+  .panel-title .search {
+    max-width: 44%;
+  }
+  .panel-title .tools {
+    flex-wrap: wrap;
+  }
+  .panel-title .tools .search {
+    min-width: 130px;
+  }
+  .columns {
+    display: none;
+  }
+  .rule-grid {
+    grid-template-columns: minmax(0, 1fr) 41px 29px;
+    row-gap: 0;
+  }
+  .rule {
+    padding-block: 4px 10px;
+  }
+  .rule .identity {
+    padding-bottom: 4px;
+  }
+  .rule .route-choice {
+    grid-row: 2;
+    grid-column: 1/4;
+    padding-left: 40px;
+  }
+  .rule:has(.order) .route-choice {
+    padding-left: 94px;
+  }
+  .route-choice .target {
+    font-size: 12px;
+    height: 26px;
+  }
+  .target .flag {
+    width: 15px;
+    height: 15px;
+  }
+  .tools .primary svg {
+    width: 15px;
+  }
+  .dialog-core {
+    padding: 16px;
+  }
+  .fields {
+    gap: 10px;
+  }
+  .fields input,
+  .fields select {
+    font-size: 12px;
+  }
+  .option {
+    font-size: 13px;
+    gap: 10px;
+  }
+  .mode-list button {
+    gap: 10px;
+    padding: 12px;
+  }
+  .toast {
+    right: 5vw;
+  }
+  .provider-row {
+    gap: 10px;
+  }
+}
+@media (max-width: 379px) {
+  :root {
+    --inset: 12px;
+  }
+  .tools .primary {
+    font-size: 11px;
+    gap: 3px;
+  }
+  .top h1 {
+    font-size: 18px;
+  }
+  .panel-title .text-btn {
+    font-size: 11px;
+  }
+  nav button {
+    width: 31px;
+  }
+  .mode-btn b {
+    font-size: 9px;
+  }
+  .mode-btn {
+    padding-inline: 3px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

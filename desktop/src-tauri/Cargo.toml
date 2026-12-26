@@ -1,0 +1,60 @@
+[package]
+name = "wirepilot-desktop"
+version = "0.7.3"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = {version = "2", features = []}
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+rfd = {version = "0.16", default-features = false}
+quick-xml = {version = "0.38", features = ["serialize"]}
+saphyr-parser = "0.3.3"
+time = { version = "0.3", features = ["parsing"] }
+tokio = { version = "1", features = ["net","sync","rt","time","io-util","macros"] }
+base64 = "0.22"
+percent-encoding = "2"
+sha2 = "0.10"
+url = "2"
+uuid = {version = "1", features = ["v4"]}
+wirepilot = {path = "../..", features = ["desktop"]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = { version = "~1.10.1", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_DataExchange",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_ProcessStatus",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_System_Registry",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+] }
+
+[profile.release]
+strip = true

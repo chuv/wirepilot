@@ -1,0 +1,191 @@
+.names .subscription-info,
+.config-editor .subscription-info {
+  color: var(--accent);
+  white-space: normal;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.subscription-info.warn {
+  color: #eab667;
+}
+.subscription-info progress {
+  display: block;
+  width: min(230px, 100%);
+  height: 4px;
+  appearance: none;
+  border: none;
+  margin-top: 5px;
+}
+.subscription-info progress::-webkit-progress-bar {
+  border-radius: 4px;
+  background: #303e4a;
+}
+.subscription-info progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 4px;
+}
+.subscription-info.warn progress::-webkit-progress-value {
+  background: #eab667;
+}
+dialog:has(.config-editor) {
+  width: 580px;
+}
+dialog:has(.config-editor textarea:not([hidden])) {
+  width: 730px;
+}
+.config-editor {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.config-editor footer {
+  flex-wrap: wrap;
+}
+.config-privacy {
+  border: 1px solid #554331;
+  background: #29241e;
+  color: #f0c482;
+  padding: 15px;
+  border-radius: 12px;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.config-privacy small {
+  display: block;
+  margin-top: 5px;
+  color: #c9b396;
+}
+.config-editor textarea {
+  width: 100%;
+  min-height: 130px;
+  height: clamp(170px, 45vh, 500px);
+  resize: vertical;
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  color: var(--text);
+  background: #0d1218;
+  border: 1px solid #32404e;
+  border-radius: 10px;
+  padding: 13px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  tab-size: 2;
+  user-select: text;
+}
+.config-editor textarea:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.quick-profile input[type='file'][hidden] {
+  display: none;
+}
+dialog:has(.measure-nodes) {
+  width: 590px;
+}
+.node-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.measured-node {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) 78px;
+  gap: 6px;
+  padding-right: 4px;
+}
+.measured-node + .measured-node {
+  margin-top: 3px;
+}
+.measured-node .node-row {
+  min-width: 0;
+  gap: 8px;
+}
+.measured-node .node-row .names small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.node-ping {
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid #34424f;
+  border-radius: 8px;
+  background: #151c23;
+  min-height: 38px;
+  padding: 5px 2px;
+  display: grid;
+  gap: 2px;
+  line-height: 1.2;
+}
+.node-ping:not(.warn) {
+  color: var(--accent);
+}
+.node-ping small {
+  font-size: 9px;
+  letter-spacing: 0.6px;
+}
+.node-ping:disabled {
+  opacity: 0.75;
+}
+.node-ping:not(:disabled):hover {
+  background: #193230;
+  border-color: #4a9588;
+}
+@media (max-width: 500px) {
+  .measured-node {
+    grid-template-columns: minmax(0, 1fr) 67px;
+  }
+  .measured-node .node-row {
+    gap: 6px;
+    padding: 8px 5px;
+  }
+  .measured-node .node-row .flag {
+    width: 24px;
+    height: 24px;
+  }
+  .measured-node .node-row > small {
+    min-width: auto;
+  }
+  .measured-node .node-row .names b {
+    white-space: normal;
+  }
+  .node-ping {
+    font-size: 11px;
+  }
+}
+.provider-options {
+  display: grid;
+  gap: 7px;
+}
+.provider-options select {
+  width: 100%;
+  min-width: 0;
+  padding-right: 20px;
+}
+.provider-options small {
+  display: block;
+  line-height: 1.5;
+}
+.provider-row .names .provider-mode {
+  color: #a3d8d1;
+}
+.notice.switch-failure {
+  background: #2a241d;
+  color: #f0c58d;
+  border-color: #53422b;
+}
+.switch-failure > div {
+  min-width: 0;
+}
+.link-details .port-tip {
+  line-height: 1.45;
+  max-width: 52ch;
+}
+.link-details .route-method {
+  color: #a7c7c6;
+}

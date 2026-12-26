@@ -1,0 +1,130 @@
+.import-rules input[hidden] {
+  display: none;
+}
+.rule-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.rule-source-actions button {
+  flex-grow: 1;
+}
+.rule-demo {
+  margin-top: -9px;
+}
+.detected-rules {
+  display: grid;
+  gap: 7px;
+  max-height: min(41vh, 300px);
+  overflow: auto;
+}
+.detected-rules button {
+  justify-content: space-between;
+  text-align: left;
+  font-size: 13px;
+  padding: 11px 12px;
+  background: #12181e;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.detected-rules button:hover:not(:disabled) {
+  border-color: #36786b;
+}
+.detected-rules svg {
+  color: var(--accent);
+}
+.detected-rules button:disabled {
+  opacity: 1;
+  background: transparent;
+  color: var(--quiet);
+}
+.detected-rules small {
+  margin-top: 3px;
+}
+.import-rules .picker-heading {
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.import-apps {
+  max-height: min(30vh, 246px);
+  overflow: auto;
+  border-radius: 10px;
+  background: #11151b;
+  border: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.import-apps label {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.import-apps label:hover {
+  background: var(--soft);
+}
+.import-apps label + label {
+  border-top: 1px solid var(--rowline);
+}
+.import-apps input {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  flex: none;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+.import-rules small {
+  display: block;
+}
+.import-rules summary {
+  cursor: pointer;
+  color: #eab667;
+  font-size: 13px;
+}
+.import-conflicts {
+  border-radius: 9px;
+  background: #28221c;
+  padding: 10px 12px;
+}
+.import-conflicts > small {
+  color: #ffd292;
+}
+.import-conflicts > div {
+  max-height: 120px;
+  overflow: auto;
+}
+.import-conflicts label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.import-conflicts b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.import-conflicts select {
+  width: 140px;
+  height: 34px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.import-rules .restore-rules summary {
+  color: var(--accent);
+}
+.import-rules .restore-rules small {
+  line-height: 1.55;
+}
+.import-rules details > div {
+  overflow-y: auto;
+  max-height: 120px;
+  scrollbar-width: thin;
+}
+.import-rules details small {
+  margin-top: 6px;
+}
