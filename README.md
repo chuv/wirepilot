@@ -23,21 +23,28 @@ Open `desktop/dist-preview/WirePilot.html` in a browser. Reorder the providers, 
 - **Per-app routing.** The first enabled rule that matches an app determines whether its traffic goes through the proxy or follows the direct route.
 - **Optional VPN.** Control an existing Cisco Secure Client installation or use OpenConnect with a compatible VPN and a client certificate.
 
-## Build and run
+## Install and run
 
-The [build guide](desktop/BUILD.md) lists the tools and input files for each platform and explains how to verify their checksums. You’ll need to build or obtain the drivers and third-party binaries separately.
+WirePilot 0.7.4 introduces installers and in-app updates. **The first stable release is pending.** Until it appears on [GitHub Releases](https://github.com/chuv/wirepilot/releases), try the offline demo or [build from source](desktop/BUILD.md).
 
-Builds are experimental. Windows builds lack a publisher signature, and macOS builds have not been notarized by Apple. There is no public update channel yet.
+Once a release is available, choose the installer for your platform. Verify the download before running it. Neither installer has an OS publisher signature. The macOS app has an ad hoc signature and has not been notarized by Apple. Keep OS protections enabled. See the [release guide](docs/releases.md) for verification and rollback instructions.
 
-| Feature | Windows x64 | macOS 13+ arm64 |
+| | Windows x64 | macOS 13+ on Apple silicon |
 |---|---|---|
-| Local proxy | Run `WirePilot.exe` with the matching `bin` directory alongside it. | Open `WirePilot.app`. |
-| Per-app rules | Intercepting TCP and UDP over IPv4 requires administrator privileges, ProxyBridgeCore, and WinDivert. | To intercept TCP over IPv4, install ProxyBridge 4.3.0 separately and approve its network extension. |
-| OpenConnect | Uses the bundled Windows client and a certificate from the current user’s certificate store. | Install `WirePilotVPN.pkg` from the same release. Update the app and the package together. |
+| Installer | `WirePilot-0.7.4-windows-x64.exe` | `WirePilot-0.7.4-macos-arm64.pkg` |
+| First launch | Approve the administrator prompt for setup, then open WirePilot from the Start menu. | Install the app and VPN helper together, then open `/Applications/WirePilot.app`. |
+| Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | For TCP interception over IPv4, install ProxyBridge 4.3.0 separately and approve its network extension. |
+| OpenConnect | Uses a client certificate from the current user’s certificate store. | Uses a client certificate in Keychain. Always update the app and its matching helper together. |
 
 **Check the dashboard switches before importing a server.** WirePilot may connect as soon as you add the first available server. To use only the explicit proxy, turn off interception and enter the address shown on the dashboard in your app’s proxy settings.
 
 Starting WirePilot at login and connecting automatically are separate settings. To quit completely, open the WirePilot menu from the Windows system tray or the macOS menu bar.
+
+### Updates
+
+In the desktop app, open **Settings → Updates** to check manually or change the two automatic update options. By default, WirePilot checks for a newer stable release at startup and every six hours, then downloads and verifies the installer in the background. The offline demo skips these checks.
+
+**Installation requires confirmation.** Save your work first. WirePilot exits and stops the local proxy, traffic interception, and its built-in OpenConnect VPN. Active connections may drop. Follow the prompts in the system installer.
 
 ### Routing limits
 
@@ -47,6 +54,7 @@ The connection log shows connections and matching rules. Verify the actual netwo
 
 ## Data and network requests
 
+- **Updates.** The [updater](desktop/src-tauri/src/updates.rs) requests the signed manifest and installer from `github.com` over HTTPS and follows redirects to the release asset host. It uses system routes without an explicit proxy and requires no GitHub account or token.
 - **Subscriptions.** When you add or refresh a subscription, the [downloader](desktop/src-tauri/src/imports/download.rs) contacts the supplied URL over HTTPS using the operating system’s routes, without an explicit proxy. The request includes the WirePilot version. Latency checks may open a direct TCP connection to the provider’s server.
 - **Health checks.** On connection and roughly every two minutes while connected, WirePilot sends an [HTTPS HEAD request](desktop/src-tauri/src/health.rs) through the selected proxy to `www.gstatic.com/generate_204`. Some response errors trigger a second request to `www.microsoft.com`. Connection failures may trigger extra checks.
 - **Provider DNS.** In automatic mode, WirePilot first asks the system resolver for the provider server’s address. If an eligible hostname fails to resolve, WirePilot may retry through Cloudflare DNS over HTTPS (`1.1.1.1`) before connecting to the server. To disable this fallback, select the system resolver in the provider’s DNS settings. This setting does not control DNS lookups by other apps.
@@ -55,7 +63,7 @@ The connection log shows connections and matching rules. Verify the actual netwo
 
 ## Development
 
-[Core and process management](src/) · [Interface](desktop/src/) · [Native Tauri code](desktop/src-tauri/src/) · [Transport](desktop/core/) · [OpenConnect](desktop/openconnect/) · [Testing and contributing](CONTRIBUTING.md)
+[Core and process management](src/) · [Interface](desktop/src/) · [Native Tauri code](desktop/src-tauri/src/) · [Transport](desktop/core/) · [OpenConnect](desktop/openconnect/) · [Testing and contributing](CONTRIBUTING.md) · [Releases](docs/releases.md)
 
 ## License
 

@@ -115,6 +115,7 @@ export interface Environment {
   core: boolean
   cisco: boolean
   native: boolean
+  updates?: boolean
   live?: boolean
   admin?: boolean
   conflict?: boolean

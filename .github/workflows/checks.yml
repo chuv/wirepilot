@@ -2,6 +2,13 @@ name: Checks
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Apple silicon runner image
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-26
 
 permissions:
   contents: read
@@ -11,7 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15]
+        os:
+          - windows-2025
+          - ${{ inputs.macos == 'macos-26' && 'macos-26' || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -23,6 +32,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: node tools/check-public.mjs
+      - run: node --test tools/release.test.mjs
       - run: rustup default stable
       - run: rustup component add rustfmt
       - run: cargo fmt --all -- --check

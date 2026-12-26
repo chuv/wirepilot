@@ -98,6 +98,9 @@ version=$("$out" --version 2>&1)
 [[ "$version" == *"OpenConnect version v$oc"* && "$version" == *"OpenSSL $ssl "* &&
    "$version" == *" DTLS"* && "$version" == *"anyconnect (default)"* ]]
 echo "$version"
+# Report only the digest of the newly compiled, verified image. The packager
+# compares it against both the input file and its copy in the payload.
+built_sha=$(shasum -a 256 "$out" | cut -d' ' -f1)
 cd "$base"
 if [[ ! -e openconnect && ! -L openconnect ]]; then
     mv -n "$out" openconnect
@@ -107,4 +110,5 @@ else
         exit 1
     }
 fi
-shasum -a 256 openconnect
+[[ -f openconnect && ! -L openconnect && "$(shasum -a 256 openconnect | cut -d' ' -f1)" == "$built_sha" ]]
+printf '%s  openconnect\n' "$built_sha"

@@ -39,7 +39,13 @@ cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
-In addition to the Windows engine, prepare the following two directories. You can extract the installers with 7-Zip without running them.
+In addition to the Windows engine, the build needs 19 third-party files. With 7-Zip installed in its default location or `7z.exe` on your `PATH`, run the [preparation script](installer/windows/Prepare.ps1).
+
+```powershell
+.\desktop\installer\windows\Prepare.ps1
+```
+
+The script downloads pinned archives into `artifacts/download-cache`, extracts the files without running the vendor installers, and verifies the hashes of both the archives and the final files. To supply the inputs manually, prepare the following two directories.
 
 1. Copy `ProxyBridgeCore.dll`, `WinDivert.dll`, and `WinDivert64.sys` from [ProxyBridge 4.4.0 for Windows](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.4.0_Windows) into `artifacts/deps/ProxyBridge-4.4.0`. The [manifest](bridge-windows.sha256) lists the expected hashes for all three files.
 2. Populate `artifacts/deps/OpenConnect-9.21` with the 16 files listed in the [manifest](openconnect/windows-amd64.sha256). Start with `openconnect.exe` and the top-level DLLs from [OpenConnect 9.21 MinGW64/GnuTLS](https://gitlab.com/openconnect/openconnect/-/jobs/artifacts/v9.21/raw/openconnect-installer-MinGW64-GnuTLS.exe?job=persist-windows-builds-for-tagged-releases). Replace four DLLs with the versions from the Fedora 44 packages below. Each RPM stores the DLLs in `usr/x86_64-w64-mingw32/sys-root/mingw/bin`. The build script adds the VPN connection script from this repository.
@@ -60,25 +66,44 @@ The script uses local dependencies to build the manager and traffic interceptor.
 
 Use `-BuildRoot` to override `artifacts` and `-Media` to override `<BuildRoot>\deps`. Supply absolute paths for both options.
 
+### Windows installer
+
+The directory above is a portable build. To create the installer as well, run [Package.ps1](installer/windows/Package.ps1) against that same directory. The script verifies the kit manifest, downloads the pinned NSIS compiler into the cache if needed, and packages the listed files. Use an unused absolute output path with the exact product version in the filename.
+
+```powershell
+$kit = Join-Path $PWD 'artifacts\WirePilot-windows-amd64'
+$version = (Get-Item -LiteralPath "$kit\WirePilot.exe").VersionInfo.ProductVersion
+$output = Join-Path $PWD "artifacts\WirePilot-$version-windows-x64.exe"
+.\desktop\installer\windows\Package.ps1 -Kit $kit -OutputFile $output
+```
+
+The [installer](installer/windows/WirePilot.nsi) targets 64-bit Program Files and adds a Start menu shortcut for all users. Building it does not install or run WirePilot.
+
 ## macOS arm64
 
 You need a Mac with Apple silicon, Rust for `aarch64-apple-darwin`, the Command Line Tools with Swift, `pkg-config` on your `PATH`, and a Git checkout with at least one commit. The app targets macOS 13.0. Use a build path with no spaces or symbolic links for OpenConnect. To override `artifacts`, set `WIREPILOT_BUILD_ROOT` to an absolute path for all build steps.
 
-1. Copy the `sing-box` binary built for Darwin to `artifacts/core-darwin-arm64/sing-box` on the Mac.
+1. Copy the `sing-box` binary built for Darwin to `artifacts/core-darwin-arm64/sing-box` on the Mac. Restore the executable bit if the transfer stripped it.
 2. Run the checks with `--setup` to download npm and Cargo dependencies. Subsequent runs without this flag use the local cache. To run browser tests with Chrome installed, set `WIREPILOT_BROWSER=chrome`.
-3. Build OpenConnect and the app. Package them from the same commit without changing the source files between steps.
+3. Build and package the app from the same commit. Choose **one** packaging mode per output directory. The following commands match the full installer build.
 
 ```bash
 bash desktop/check-macos.sh --setup
-bash desktop/openconnect/build-macos.sh --fetch
 bash desktop/build-macos.sh
-bash desktop/openconnect/package-macos.sh
+bash desktop/openconnect/package-macos.sh --installer --built-from-source
 ```
 
-The [OpenConnect build script](openconnect/build-macos.sh) downloads the source archives for OpenConnect 9.21 and OpenSSL 3.5.10 only when you pass `--fetch`. The archives and executable remain in `artifacts/oc`. The [packaging script](openconnect/package-macos.sh) verifies the hash of the CLI executable. SDK and compiler versions can affect the output. If a hash differs, investigate the discrepancy before changing any manifests or checksums.
+The [packaging script](openconnect/package-macos.sh) accepts two independent options.
+
+- `--installer` adds a single `WirePilot-<version>-macos-arm64.pkg` containing the app and matching VPN helper. The script expands the finished package and checks its contents, permissions, and code signatures. Omit the option for the separate app and helper only.
+- `--built-from-source` invokes the [OpenConnect build script](openconnect/build-macos.sh) with `--fetch`. It verifies the source archives for OpenConnect 9.21 and OpenSSL 3.5.10 and uses the hash of the CLI compiled during this invocation. SDK and compiler versions can affect the output. Use a fresh build root if an existing CLI differs.
+
+Without `--built-from-source`, packaging requires `artifacts/oc/openconnect` to match the pinned binary hash. To build this CLI separately, run `bash desktop/openconnect/build-macos.sh --fetch` before packaging. Omitting `--fetch` uses cached sources. Investigate unexpected hash mismatches before changing a pin.
 
 The [app build script](build-macos.sh) creates `WirePilot.app` and `WirePilot.zip` in `artifacts/tmp/WirePilot-<version>-<commit>`. You can use the app as an explicit proxy without installing anything else. To intercept traffic, install [ProxyBridge 4.3.0](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) separately in `/Applications`.
 
 The finished package is in `artifacts/WirePilot-<version>`. Run `shasum -a 256 -c SHA256SUMS.txt` from that directory to verify it.
 
-For OpenConnect, install `WirePilotVPN.pkg`. The VPN helper checks the app’s CDHash. End the VPN session before any upgrade or rollback and change both the app and the package together. The app has an ad hoc signature. The installer has no publisher signature. The build scripts do not perform notarization.
+For a manual app deployment, install the matching `WirePilotVPN.pkg` if you need OpenConnect. The helper checks the app’s CDHash. After installing the combined package, use the combined installer for all upgrades and rollbacks. End the VPN session and quit WirePilot before replacing either component.
+
+The app has an ad hoc signature. The installer has no publisher signature. The build scripts do not perform notarization. See [Releases and updates](../docs/releases.md) for the separate update signature and publication workflow.

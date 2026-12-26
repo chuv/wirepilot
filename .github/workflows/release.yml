@@ -1,0 +1,241 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Apple silicon runner for a dry run on main (no signing or release)
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require the current main commit
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Run the release rehearsal from main.'
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          [[ "$(git rev-parse HEAD)" == "$(git rev-parse FETCH_HEAD)" ]]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Match the stable release tag to all desktop manifests
+        id: version
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="v$(node -p "require('./desktop/package.json').version")"
+          fi
+          node tools/release.mjs validate "$tag"
+          printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
+      - run: node tools/check-public.mjs
+      - run: node --test tools/release.test.mjs
+
+  cores:
+    needs: validate
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and verify both transport binaries
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & ./desktop/core/Build-Core.ps1 -Target windows-amd64 -Fetch
+          & ./desktop/core/Build-Core.ps1 -Target darwin-arm64 -Fetch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: core-windows
+          path: artifacts/core-windows-amd64/sing-box.exe
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: core-macos
+          path: artifacts/core-darwin-arm64/sing-box
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: [validate, cores]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: core-windows
+          path: artifacts/core-windows-amd64
+      - name: Prepare verified dependencies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & ./desktop/installer/windows/Prepare.ps1
+          npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
+          rustup default stable
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Test UI, Rust and the pinned transport schemas
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm --prefix desktop test
+          cargo test --locked
+          cargo test --locked --features desktop
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+          cargo test --locked --features desktop pinned_desktop_dns_schema -- --ignored
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml pinned_sing_box_schema_check -- --ignored
+      - name: Assemble the Windows installer
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $kit = Join-Path $PWD 'artifacts/kit'
+          $installer = Join-Path $PWD "artifacts/WirePilot-$env:VERSION-windows-x64.exe"
+          & ./desktop/Build-Windows.ps1 -Destination $kit
+          & ./desktop/installer/windows/Package.ps1 -Kit $kit -OutputFile $installer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-installer
+          path: artifacts/WirePilot-${{ env.VERSION }}-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    needs: [validate, cores]
+    runs-on: ${{ inputs.macos == 'macos-15' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: core-macos
+          path: artifacts/core-darwin-arm64
+      - name: Verify the cross-compiled core and select a physical build path
+        shell: bash
+        run: |
+          root="$(pwd -P)/artifacts"
+          core="$root/core-darwin-arm64/sing-box"
+          [[ "$(shasum -a 256 "$core" | cut -d' ' -f1)" == "$(cat desktop/core/darwin-arm64.sha256)" ]]
+          chmod +x "$core"
+          printf 'WIREPILOT_BUILD_ROOT=%s\nWIREPILOT_CORE=%s\n' "$root" "$core" >> "$GITHUB_ENV"
+          command -v pkg-config
+          rustup default stable
+      - name: Test the macOS app and pinned transport schema
+        shell: bash
+        run: |
+          bash desktop/check-macos.sh --setup
+          cargo test --locked --features desktop --lib pinned_desktop_dns_schema -- --ignored
+      - name: Build the app, OpenConnect and the matching VPN helper
+        shell: bash
+        run: |
+          bash desktop/build-macos.sh
+          bash desktop/openconnect/package-macos.sh --installer --built-from-source
+          (cd "$WIREPILOT_BUILD_ROOT/WirePilot-$VERSION" && shasum -a 256 -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-installer
+          path: artifacts/WirePilot-${{ env.VERSION }}/WirePilot-${{ env.VERSION }}-macos-arm64.pkg
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: >-
+      github.repository == 'chuv/wirepilot' && github.event_name == 'push' &&
+      github.event.created && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
+    needs: [validate, windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Keep the two unexecuted artifacts separate and outside the checkout.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-installer
+          path: ${{ runner.temp }}/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-installer
+          path: ${{ runner.temp }}/macos
+      - name: Recheck main and the tag after both builds
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" == "v$VERSION" ]]
+          head="$(git rev-parse HEAD)"
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          [[ "$head" == "$(git rev-parse FETCH_HEAD)" ]]
+          git fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          [[ "$head" == "$(git rev-parse 'FETCH_HEAD^{commit}')" ]]
+          mkdir release
+          mv "$RUNNER_TEMP/windows/WirePilot-$VERSION-windows-x64.exe" release/
+          mv "$RUNNER_TEMP/macos/WirePilot-$VERSION-macos-arm64.pkg" release/
+      - name: Sign the update manifest
+        env:
+          WIREPILOT_UPDATE_PRIVATE_KEY: ${{ secrets.WIREPILOT_UPDATE_PRIVATE_KEY }}
+        run: node tools/release.mjs sign "$GITHUB_REF_NAME" release
+      - name: Verify the signed manifest and archive the tagged sources
+        shell: bash
+        run: |
+          node tools/release.mjs verify "$GITHUB_REF_NAME" release
+          git archive --format=zip --prefix=WirePilot/ --output="release/WirePilot-$VERSION-source.zip" HEAD
+      - name: Create the draft with all five files, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "WirePilot $VERSION" --generate-notes \
+            "release/WirePilot-$VERSION-windows-x64.exe" "release/WirePilot-$VERSION-macos-arm64.pkg" \
+            "release/WirePilot-$VERSION-source.zip" release/update.json release/SHA256SUMS.txt
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

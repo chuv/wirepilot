@@ -25,7 +25,7 @@ const CURL: &str = "curl";
 #[cfg(windows)]
 const CURL: &str = "curl.exe";
 #[cfg(target_os = "macos")]
-fn system_dir() -> Result<PathBuf> {
+pub(crate) fn system_dir() -> Result<PathBuf> {
     Ok(PathBuf::from("/usr/bin"))
 }
 

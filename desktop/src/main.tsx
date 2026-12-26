@@ -50,6 +50,7 @@ import { Hero, Priority, ProviderPause, location } from './Route'
 import { Servers } from './Servers'
 import { ConfigEditor, SubscriptionInfo } from './ConfigEditor'
 import { Startup } from './Startup'
+import { Updates, UpdateNotice, useUpdates } from './Updates'
 import { Diagnostics } from './Diagnostics'
 import { RuleForm } from './RuleForm'
 import { RuleImport } from './RuleImport'
@@ -99,7 +100,7 @@ function description(mode: Mode, env: Environment) {
 function pageTitle(p: Pilot, page: Page) {
   return p.desktop && page === 'cisco' ? 'Рабочий VPN' : titles[page]
 }
-function Side({ p, page, go, open }: View) {
+function Side({ p, page, go, open, update }: View & { update: boolean }) {
   const nav = ([id, Icon]: [Page, LucideIcon]) => (
     <button
       key={id}
@@ -110,6 +111,7 @@ function Side({ p, page, go, open }: View) {
       <Icon size={19} />
       <span>{pageTitle(p, id)}</span>
       {id === 'cisco' && p.cisco?.connected && <i className="dot" />}
+      {id === 'settings' && update && <i className="dot" title="Доступно обновление" />}
     </button>
   )
   return (
@@ -980,6 +982,7 @@ function Dialogs({
 
 function Shell({ env, mode, change }: { env: Environment; mode: Mode; change: (m: Mode) => void }) {
   const p = usePilot(mode, env)
+  const updates = useUpdates(env, mode)
   const [page, setPage] = useState<Page>('home')
   const [dialog, open] = useState<Dialog | null>(null)
   const go = (next: Page) => {
@@ -991,7 +994,7 @@ function Shell({ env, mode, change }: { env: Environment; mode: Mode; change: (m
   const history = useHistory(mode, p.visible && p.hasConnections && page === 'events' && !activity && !dialog)
   return (
     <>
-      <Side {...view} />
+      <Side {...view} update={!!updates?.offer} />
       <main>
         <div className="content">
           <div className="top">
@@ -1024,6 +1027,9 @@ function Shell({ env, mode, change }: { env: Environment; mode: Mode; change: (m
               </div>
             )}
           </div>
+          {page === 'home' && updates?.offer && (
+            <UpdateNotice offer={updates.offer} show={() => go('settings')} />
+          )}
           {!p.saved && (
             <div className="notice warning">
               Не удалось прочитать или сохранить настройки. Проверь локальное хранилище.
@@ -1256,7 +1262,14 @@ function Shell({ env, mode, change }: { env: Environment; mode: Mode; change: (m
               edit={(seed, item) => open({ kind: 'rule', seed, item })}
             />
           )}
-          {page === 'settings' && <Settings {...view} />}
+          {page === 'settings' && (
+            <>
+              {updates && (
+                <Updates updates={updates} blocked={!!p.busy || p.ciscoBusy || p.waitingForNetwork} />
+              )}
+              <Settings {...view} />
+            </>
+          )}
         </div>
       </main>
       {p.toast && (

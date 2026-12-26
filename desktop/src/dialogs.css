@@ -58,6 +58,27 @@
 .notice .lucide {
   color: #8eabc8;
 }
+.update-notice {
+  border-color: #30524c;
+  background: #142825;
+  color: #cdeae4;
+}
+.update-notice .lucide,
+.update-offer > span {
+  color: var(--accent);
+}
+.update-notice button {
+  margin-left: auto;
+}
+.update-offer > span {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 470px) {
+  .update-notice,
+  .update-offer {
+    flex-wrap: wrap;
+  }
+}
 .toast {
   pointer-events: none;
   position: fixed;

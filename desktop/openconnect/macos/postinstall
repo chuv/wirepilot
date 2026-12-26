@@ -1,8 +1,22 @@
 #!/bin/bash
 set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 [[ "$3" == / ]] || exit 1
+scripts=$(cd "$(dirname "$0")" && pwd -P)
+helpers=/Library/PrivilegedHelperTools/dev.wirepilot.vpn
 job=/Library/LaunchDaemons/dev.wirepilot.vpn.plist
-if /bin/launchctl print system/dev.wirepilot.vpn >/dev/null 2>&1; then
-    /bin/launchctl bootout system "$job"
+[[ ! -L "$helpers" && "$(stat -f %u:%Lp "$helpers")" == 0:755 ]]
+for path in "$helpers"/{wp-controller,wp-network,openconnect}; do
+    [[ -f "$path" && ! -L "$path" && "$(stat -f %u:%Lp "$path")" == 0:755 ]]
+    codesign --verify --strict "$path"
+done
+[[ ! -L "$job" && "$(stat -f %u:%Lp "$job")" == 0:644 ]]
+cmp -s "$scripts/daemon.plist" "$job"
+if [[ -f "$scripts/payload.sha256" ]]; then
+    (cd /; shasum -a 256 -c "$scripts/payload.sha256")
+    codesign --verify --deep --strict /Applications/WirePilot.app
 fi
-/bin/launchctl bootstrap system "$job"
+if ! launchctl print system/dev.wirepilot.vpn >/dev/null 2>&1; then
+    launchctl bootstrap system "$job"
+fi
+launchctl print system/dev.wirepilot.vpn >/dev/null

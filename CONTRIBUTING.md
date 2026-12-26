@@ -32,6 +32,10 @@ cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml pinned_sing_box
 
 Use a separate test system for live connections. Compare the network paths of the selected app and a control app, then check how both behave after disconnecting. In your change summary, include the operating system, the scenario you tested, the results, and any cases you left untested.
 
+## Hosted checks
+
+Pushes and pull requests run on Windows and macOS 15 (Apple silicon). If GitHub cannot assign a Mac, use **Actions → Checks → Run workflow** on the same ref and choose `macos-26`. This runs the same checks on another Apple silicon image, subject to GitHub's available capacity. Confirm that the commit matches before comparing results.
+
 ## Prepare changes for review
 
 - Create test data from scratch. Use domains under `.test` or `.invalid` and IP addresses reserved for documentation, such as `192.0.2.1` and `2001:db8::1`.

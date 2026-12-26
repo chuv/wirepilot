@@ -1,6 +1,6 @@
 [package]
 name = "wirepilot-desktop"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -25,11 +25,14 @@ tokio = { version = "1", features = ["net","sync","rt","time","io-util","macros"
 base64 = "0.22"
 percent-encoding = "2"
 sha2 = "0.10"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "fast"] }
+tempfile = "3.27"
 url = "2"
 uuid = {version = "1", features = ["v4"]}
 wirepilot = {path = "../..", features = ["desktop"]}
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 plist = { version = "~1.10.1", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 
 [target.'cfg(windows)'.dependencies]

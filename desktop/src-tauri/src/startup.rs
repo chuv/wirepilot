@@ -1,11 +1,17 @@
-//! Portable desktop startup. Never write the registry on launch, including
-//! when a previous package is registered. Only a Settings action writes it.
+//! Ordinary launches never write startup settings. Only an explicit Settings
+//! action or the interactive installer can migrate an existing registration.
 use crate::Result;
 
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod task;
+
+#[cfg(windows)]
+mod installer;
+
+#[cfg(windows)]
+pub(crate) use installer::installer_command;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -361,7 +367,7 @@ mod windows {
         Ok(saved)
     }
 
-    fn query() -> Result<(PathBuf, task::Registration)> {
+    pub(super) fn query() -> Result<(PathBuf, task::Registration)> {
         let path = install::target()?;
         let registration = task::query(&path)?;
         Ok((path, registration))

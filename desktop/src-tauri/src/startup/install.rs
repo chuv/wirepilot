@@ -82,6 +82,23 @@ fn program_files() -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn checked_root() -> Result<PathBuf> {
+    let root = program_files()?;
+    check_ancestors(&root)?;
+    Ok(root)
+}
+
+pub(super) fn installed_image() -> Result<PathBuf> {
+    let expected = checked_root()?.join("WirePilot Desktop").join(EXE);
+    let (path, image, _) = current()?;
+    if !path.as_os_str().eq_ignore_ascii_case(expected.as_os_str()) {
+        return Err(BAD);
+    }
+    protected(&open(path.parent().ok_or(BAD)?, true)?, false)?;
+    protected(&image, false)?;
+    Ok(path)
+}
+
 fn digest(file: &mut File) -> Result<String> {
     let mut hash = Sha256::new();
     io::copy(file, &mut hash).map_err(|_| BAD)?;

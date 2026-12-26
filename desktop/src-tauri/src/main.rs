@@ -20,6 +20,8 @@ mod rule_sources;
 mod session;
 mod startup;
 mod system;
+#[cfg(any(windows, target_os = "macos"))]
+mod updates;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -69,6 +71,8 @@ impl Desktop {
 
 #[derive(Serialize)]
 struct Environment {
+    #[cfg(any(windows, target_os = "macos"))]
+    updates: bool,
     core: bool,
     live: bool,
     admin: bool,
@@ -105,6 +109,8 @@ async fn environment() -> Result<Environment> {
         #[cfg(target_os = "macos")]
         let (live, admin, conflict) = (core, false, false);
         Ok(Environment {
+            #[cfg(any(windows, target_os = "macos"))]
+            updates: live && core && updates::configured(),
             #[cfg(target_os = "macos")]
             mac: mac_system::capabilities(),
             core,
@@ -412,14 +418,27 @@ fn quit_from_tray(app: &AppHandle) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = startup::installer_command() {
+        std::process::exit(code);
+    }
     if startup::relaunch() {
         return;
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.manage(updates::Updater::default());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
         .manage(Desktop::default())
         .invoke_handler(tauri::generate_handler![
             environment,
+            #[cfg(any(windows, target_os = "macos"))]
+            updates::check_update,
+            #[cfg(any(windows, target_os = "macos"))]
+            updates::download_update,
+            #[cfg(any(windows, target_os = "macos"))]
+            updates::install_update,
             #[cfg(any(windows, target_os = "macos"))]
             startup::startup_network_ready,
             startup::startup_options,

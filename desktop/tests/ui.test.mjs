@@ -103,6 +103,22 @@ async function desktopWindow(t, options = {}) {
       localStorage.setItem('wirepilot.v3.monitor', JSON.stringify(config))
     window.isTauri = true
     window.calls = []
+    if (settings.updater) {
+      window.updateCalls = []
+      window.updateOffer = settings.updater.offer ?? null
+      window.updateErrors = settings.updater.errors ?? {}
+      window.holdUpdate = settings.updater.hold
+      const { setInterval, clearInterval } = window
+      window.setInterval = (run, ms, ...args) => {
+        if (ms !== 6 * 60 * 60 * 1000) return setInterval(run, ms, ...args)
+        window.updateTick = run
+        return -77
+      }
+      window.clearInterval = (id) => {
+        if (id === -77) delete window.updateTick
+        else clearInterval(id)
+      }
+    }
     if (settings.mac) {
       window.requests = []
       window.intervals = new Map()
@@ -184,6 +200,7 @@ async function desktopWindow(t, options = {}) {
             admin: !settings.user,
             cisco: settings.ciscoInstalled ?? true,
             live: true,
+            updates: settings.updater?.enabled,
             startup: settings.startup,
             conflict: !!settings.conflict,
             ...(settings.mac && {
@@ -193,6 +210,13 @@ async function desktopWindow(t, options = {}) {
               ...settings.mac,
             }),
           }
+        if (settings.updater && ['check_update', 'download_update', 'install_update'].includes(op)) {
+          window.updateCalls.push({ op, ...args })
+          if (window.holdUpdate === op) await new Promise((resolve) => (window.finishUpdate = resolve))
+          if (window.updateErrors[op]) throw window.updateErrors[op]
+          if (op === 'check_update') return window.updateOffer
+          return
+        }
         if (op === 'startup_network_ready') {
           window.networkReads++
           return window.networkReady
@@ -443,6 +467,131 @@ async function desktopWindow(t, options = {}) {
   }
   return { ...ui, calls, state, activate }
 }
+
+const release = { version: '90.1.0', size: 4194304 }
+const checkUpdate = { op: 'check_update' }
+const downloadUpdate = { op: 'download_update', version: release.version }
+const installUpdate = { op: 'install_update', version: release.version }
+const updateCalls = (page) => page.evaluate(() => window.updateCalls)
+
+test('updates download once, require an explicit install click and allow cancellation', async (t) => {
+  const { page, button, calls, activate } = await desktopWindow(t, {
+    updater: {
+      enabled: true,
+      offer: release,
+      hold: 'download_update',
+      errors: { install_update: 'update_cancelled' },
+    },
+  })
+  await activate()
+  await page.waitForFunction(() => window.finishUpdate && window.updateTick)
+  await page.evaluate(() => window.updateTick())
+  assert.deepEqual(await updateCalls(page), [checkUpdate, downloadUpdate])
+  await page.evaluate(() => window.finishUpdate())
+  await page.getByText('Готово к установке · WirePilot ' + release.version).waitFor()
+  await page.evaluate(() => window.updateTick())
+  await button('Обновления').click()
+  await page.getByText('WirePilot ' + release.version + ' · 4 МБ').waitFor()
+  assert.match(
+    await page.locator('.update-offer').innerText(),
+    /прокси, перехват и встроенный VPN.+мастер установки/,
+  )
+  assert.deepEqual(await updateCalls(page), [checkUpdate, downloadUpdate, checkUpdate])
+  const before = await calls()
+  await button('Установить…').click()
+  await page.waitForFunction(() => window.updateCalls.length === 4)
+  assert.equal(await button('Установить…').isEnabled(), true)
+  assert.equal(await page.locator('.updates .warn').count(), 0)
+  assert.deepEqual(await calls(), before)
+  await page.evaluate(() => delete window.updateErrors.install_update)
+  await button('Установить…').click()
+  assert.deepEqual(await updateCalls(page), [
+    checkUpdate,
+    downloadUpdate,
+    checkUpdate,
+    installUpdate,
+    installUpdate,
+  ])
+  assert.equal(await button('Установить…').isDisabled(), true)
+  await page.reload()
+  await page.waitForFunction(() => window.finishUpdate)
+  await page.evaluate(() => window.finishUpdate())
+  await page.getByText('Готово к установке · WirePilot ' + release.version).waitFor()
+  assert.deepEqual(await updateCalls(page), [checkUpdate, downloadUpdate])
+})
+
+test('update preferences persist and manual checks never bypass verification', async (t) => {
+  const { page, button, toggle } = await desktopWindow(t, {
+    fresh: true,
+    updater: { enabled: true, offer: release, hold: 'check_update' },
+  })
+  await button('Настройки').click()
+  assert.equal(await button('Проверить').isDisabled(), true)
+  await toggle('Проверять обновления автоматически').click()
+  await page.evaluate(() => window.finishUpdate())
+  await button('Скачать').waitFor()
+  assert.deepEqual(await updateCalls(page), [checkUpdate])
+  await toggle('Скачивать обновления в фоне').click()
+  await page.reload()
+  await button('Настройки').click()
+  assert.equal(await page.evaluate(() => typeof window.updateTick), 'undefined')
+  assert.deepEqual(await updateCalls(page), [])
+  await page.evaluate(() => {
+    window.holdUpdate = null
+    window.updateErrors.download_update = 'update_invalid'
+  })
+  await button('Проверить').click()
+  await button('Скачать').click()
+  await page.getByText(/проверить подлинность/).waitFor()
+  assert.equal(await button('Установить…').count(), 0)
+  assert.deepEqual(await updateCalls(page), [checkUpdate, downloadUpdate])
+  await page.evaluate(() => (window.updateOffer = null))
+  await button('Проверить').click()
+  await page.getByText('Новых стабильных версий нет.').waitFor()
+})
+
+test('updates fail quietly offline, retry at six hours and discard a stale installer', async (t) => {
+  const { page, button } = await desktopWindow(t, {
+    fresh: true,
+    updater: {
+      enabled: true,
+      offer: release,
+      errors: { check_update: 'update_offline', install_update: 'update_stale' },
+    },
+  })
+  await page.waitForFunction(() => window.updateCalls.length === 1)
+  assert.equal(await page.locator('.toast,.update-notice').count(), 0)
+  await button('Настройки').click()
+  await page.getByText(/Нет связи с GitHub/).waitFor()
+  await page.evaluate(() => {
+    delete window.updateErrors.check_update
+    window.updateTick()
+  })
+  await button('Установить…').click()
+  await page.getByText(/Версия изменилась/).waitFor()
+  assert.equal(await button('Установить…').count(), 0)
+  assert.deepEqual(await updateCalls(page), [checkUpdate, checkUpdate, downloadUpdate, installUpdate])
+})
+
+test('updates never run in unsigned builds or carry a pending download into demo mode', async (t) => {
+  const unsigned = await desktopWindow(t, { fresh: true, updater: { enabled: false, offer: release } })
+  await unsigned.button('Настройки').click()
+  assert.equal(await unsigned.page.locator('.updates').count(), 0)
+  assert.deepEqual(await updateCalls(unsigned.page), [])
+  const { page, button, dialog } = await desktopWindow(t, {
+    fresh: true,
+    updater: { enabled: true, offer: release, hold: 'check_update' },
+  })
+  await page.waitForFunction(() => window.finishUpdate && window.updateTick)
+  await button('Этот компьютер').click()
+  await dialog.getByRole('button', { name: /Демо-режим/ }).click()
+  await button('Демо-режим').waitFor()
+  await page.evaluate(() => window.finishUpdate())
+  await button('Настройки').click()
+  assert.equal(await page.evaluate(() => typeof window.updateTick), 'undefined')
+  assert.equal(await page.locator('.updates').count(), 0)
+  assert.deepEqual(await updateCalls(page), [checkUpdate])
+})
 
 test('macOS explicit proxy starts, fails over, persists options and never requests unavailable components', async (t) => {
   const { page, button, toggle, dialog, calls, state, activate } = await desktopWindow(t, {

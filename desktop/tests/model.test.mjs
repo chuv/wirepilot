@@ -27,6 +27,19 @@ import {
 } from '../src/model.ts'
 import { startListener, checkRoute, binding } from '../src/routing.ts'
 import { mergeHistory } from '../src/history.ts'
+import { newerRelease } from '../src/updatePolicy.ts'
+
+test('update offers accept only newer stable versions and keep display fields only', () => {
+  const release = (version, size = 123) => newerRelease({ version, size, path: 'ignored' }, '1.9.9')
+  assert.equal(newerRelease(null, '1.9.9'), null)
+  for (const version of ['1.8.20', '1.9.9', '0.99.99']) assert.equal(release(version), null)
+  for (const version of ['1.9.10', '1.10.0', '2.0.0'])
+    assert.deepEqual(release(version), { version, size: 123 })
+  for (const version of ['1.10', 'v2.0.0', '2.0.0-beta.1', '3.02.1', '2.0.0/path', '9007199254740992.0.0'])
+    assert.throws(() => release(version), /update_invalid/)
+  for (const size of [0, -1, 0.1, '12', Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => release('2.0.0', size), /update_invalid/)
+})
 
 test('legacy DNS flags do not imply renewed consent, contradictory or malformed DNS preferences are rejected', () => {
   const provider = { ...initial('demo').providers[0], sourceId: 'aaaaaaaa-0000-4000-8000-000000000001' }
@@ -360,9 +373,7 @@ test('failed listener start is retried on a fresh port, never on a partial or un
   const [first, other] = sampleProviders()
   const choose = async (skip) => BASE_PORT + skip.length
   const send = async ({ port }) =>
-    port === BASE_PORT
-      ? { ok: false, error: 'start_failed', listeners: [] }
-      : status(first, port)
+    port === BASE_PORT ? { ok: false, error: 'start_failed', listeners: [] } : status(first, port)
   assert.deepEqual(await startListener(send, choose, first), expected(first, BASE_PORT + 1))
   await assert.rejects(
     startListener(
@@ -373,11 +384,7 @@ test('failed listener start is retried on a fresh port, never on a partial or un
     /start_failed/,
   )
   await assert.rejects(
-    startListener(
-      async () => status(other, BASE_PORT),
-      choose,
-      first,
-    ),
+    startListener(async () => status(other, BASE_PORT), choose, first),
     /mismatch/,
   )
   const duplicate = status(first, BASE_PORT)
@@ -438,7 +445,10 @@ test('an unverified replacement stays bound until a confirmed reserve takes over
     if (provider === second.id) throw Error('probe_busy')
     return { ok: true, latency_ms: 7 }
   }
-  await assert.rejects(checkRoute(send, [second], expected(first), (live) => bound.push(live)), /probe_busy/)
+  await assert.rejects(
+    checkRoute(send, [second], expected(first), (live) => bound.push(live)),
+    /probe_busy/,
+  )
   assert.deepEqual(bound, [expected(second)])
   const retry = (command) =>
     command.op === 'probe' && command.provider === second.id
