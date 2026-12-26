@@ -8,7 +8,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -73,13 +72,13 @@ function checkPaths(dir, paths) {
   requireValid(lstatSync(dir).isDirectory(), 'Expected a release directory')
   for (const file of paths) requireValid(lstatSync(file).isFile(), 'Expected regular files')
   if (process.platform !== 'win32') return
-  // Check ancestors as well as the leaf. Do not start a child shell in the
-  // signing process. Windows junctions and redirected paths are unsupported.
+  // Walk the original components. A Windows 8.3 alias for the temporary
+  // directory expands to a different string, even without any junctions.
   for (const file of paths) {
     const absolute = resolve(file)
-    requireValid(realpathSync.native(absolute).toLowerCase() === absolute.toLowerCase(), 'Redirected path')
     for (let path = dirname(absolute); path !== dirname(path); path = dirname(path)) {
-      requireValid(lstatSync(path).isDirectory(), 'Expected regular directories')
+      const entry = lstatSync(path)
+      requireValid(entry.isDirectory() && !entry.isSymbolicLink(), 'Expected regular directories')
     }
   }
 }

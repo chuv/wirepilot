@@ -64,8 +64,9 @@ function fixture(t) {
     assert.ok(!proc.error && proc.signal === null)
     assert.ok(!proc.stdout)
     assert.ok(![key, raw.toString('base64'), secret].some((v) => v && proc.stderr.includes(v)))
-    assert.equal(proc.status, ok ? 0 : 1, args[0])
-    assert.ok(ok ? !proc.stderr : /^[a-zA-Z0-9 .<>|-]+\r?\n$/.test(proc.stderr))
+    assert.ok(!proc.stderr || /^[a-zA-Z0-9 .<>|-]+\r?\n$/.test(proc.stderr))
+    assert.equal(proc.status, ok ? 0 : 1, ok ? args[0] + ' ' + proc.stderr.trim() : args[0])
+    assert.equal(Boolean(proc.stderr), !ok)
   }
   const publish = () => run(['sign', tag, dir], true, key)
   const check = (ok) => run(['verify', tag, dir], ok)
