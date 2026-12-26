@@ -32,14 +32,13 @@ const files = []
 for (const entry of entries) {
   const [mode, hash, stage] = entry.slice(0, entry.indexOf('\t')).split(' ')
   const path = entry.slice(entry.indexOf('\t') + 1)
-  if (stage !== '0' || !/^100(?:644|755)$/.test(mode)) reject(path, 'unexpected index entry')
-  else if (!validText.test(path) && !images.has(path)) reject(path, 'unreviewed file type')
-  else if (
-    /(^|\/)(?:private|secrets|profiles|subscriptions|artifacts|node_modules|target|dist|dist-preview|captures|lab)(?:\/|$)|(?:^|\/)(?:config|settings|credentials|shared_preferences)\.json$|\.local\.json$/i.test(
-      path,
-    )
+  if (
+    /(^|\/)(?:\.local|private|secrets|profiles|subscriptions|artifacts|node_modules|target|dist|dist-preview|captures|lab)(?:\/|$)/i.test(path) ||
+    /(?:^|\/)(?:config|settings|credentials|shared_preferences)\.json$|\.local\.(?:json|md)$/i.test(path)
   )
     reject(path, 'local data')
+  else if (stage !== '0' || !/^100(?:644|755)$/.test(mode)) reject(path, 'unexpected index entry')
+  else if (!validText.test(path) && !images.has(path)) reject(path, 'unreviewed file type')
   else files.push({ hash, path })
 }
 

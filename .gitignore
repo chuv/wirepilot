@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 /.local/
+# AGENTS.local.md и другие локальные заметки
+*.local.md
 /private/
 /profiles/
 /subscriptions/
