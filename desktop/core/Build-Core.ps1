@@ -39,6 +39,7 @@ $old = @{}
 $envs = @{
     TEMP=$Cache; TMP=$Cache; GOENV='off'; GOWORK='off'; GOTOOLCHAIN='local'
     GOROOT="$Destination\go"; GOCACHE="$Cache\gocache"; GOPATH="$Cache\gopath"
+    GOMODCACHE="$Cache\gopath\pkg\mod"; GONOPROXY='none'
     GOPROXY=$(if ($Fetch) {'https://proxy.golang.org'} else {'off'})
     GOOS='windows'; GOARCH='amd64'; GOAMD64='v1'; GOARM64='v8.0'; CGO_ENABLED='0'
     GOFLAGS='-buildvcs=false -mod=readonly -trimpath'
@@ -53,10 +54,11 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$Destination)
     $go = "$env:GOROOT\bin\go.exe"
 
-    # Use the release module graph and sums. Only the sing-box fork and the
-    # types in its wireguard-go submodule are linked by the small registry.
+    # Keep the checkout read-only. The local replacements in go.mod resolve
+    # relative to the staged manifest, next to the verified source trees.
     $src = Join-Path $Destination 'source'
-    Expand-Source 'hiddify-core' 'v4.1.0' '8a877268eaea3dc52f300ddfd2f702ed1c4e37f75ddea5fcecc27cfefc849f85' $src
+    $null = New-Item -ItemType Directory -Path $src
+    Copy-Item -LiteralPath "$PSScriptRoot\go.mod","$PSScriptRoot\go.sum" -Destination $src
     Expand-Source 'hiddify-sing-box' '0a02b7729f6a211436bb8bdcd8696c283eb27767' 'f2806067ffa0a68a0026bd5c354c09a966cb58aa98287c2e161c87b11600084c' "$src\hiddify-sing-box"
     Expand-Source 'wireguard-go' 'b12022450359150cfb54790bc7316dee899e2336' 'c090b555e647b12a79ccf82b778502e2b9232264191232e605d6a21e638fb525' "$src\hiddify-sing-box\replace\wireguard-go"
 

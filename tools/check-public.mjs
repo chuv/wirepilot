@@ -19,7 +19,7 @@ const patterns = [
   ['personal email', /[\w.+-]+@(?:[\w-]+\.)+(?!(?:test|invalid|example|localhost)\b)[a-z]{2,}\b/i],
 ]
 const validText =
-  /\.(?:c|h|css|go|html|js|json|lock|md|mjs|plist|ps1|rs|sh|sha256|svg|swift|toml|tsx?|ya?ml)$|^(?:LICENSE|\.gitattributes|\.gitignore|desktop\/openconnect\/macos\/postinstall)$/
+  /\.(?:c|h|css|go|html|js|json|lock|md|mjs|plist|ps1|rs|sh|sha256|svg|swift|toml|tsx?|ya?ml)$|^(?:LICENSE|\.gitattributes|\.gitignore|desktop\/core\/go\.(?:mod|sum)|desktop\/openconnect\/macos\/postinstall)$/
 const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 64 * 1024 * 1024 })
 const entries = git(['ls-files', '--stage', '-z', '--full-name', ':/']).toString().split('\0').filter(Boolean)
 if (!entries.length) throw Error('Empty index')
