@@ -1,5 +1,4 @@
 // Run from the checkout root. Only the signing job needs the private key.
-import { execFileSync } from 'node:child_process'
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import {
   closeSync,
@@ -9,9 +8,10 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 const product = 'dev.wirepilot.desktop'
 const pinPath = 'desktop/update-signing.sha256'
@@ -73,28 +73,15 @@ function checkPaths(dir, paths) {
   requireValid(lstatSync(dir).isDirectory(), 'Expected a release directory')
   for (const file of paths) requireValid(lstatSync(file).isFile(), 'Expected regular files')
   if (process.platform !== 'win32') return
-  // Node's lstat identifies symlinks and junctions but not every Windows
-  // reparse tag. Pass data outside the command and keep secrets out of the child.
-  const system = process.env.SystemRoot
-  const check = `
-    $ErrorActionPreference = 'Stop'
-    foreach ($path in (ConvertFrom-Json $env:RELEASE_PATHS)) {
-      while ($path) {
-        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
-        $path = [IO.Path]::GetDirectoryName($path)
-      }
+  // Check ancestors as well as the leaf. Do not start a child shell in the
+  // signing process. Windows junctions and redirected paths are unsupported.
+  for (const file of paths) {
+    const absolute = resolve(file)
+    requireValid(realpathSync.native(absolute).toLowerCase() === absolute.toLowerCase(), 'Redirected path')
+    for (let path = dirname(absolute); path !== dirname(path); path = dirname(path)) {
+      requireValid(lstatSync(path).isDirectory(), 'Expected regular directories')
     }
-  `
-  execFileSync(
-    join(system, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', check],
-    {
-      env: { SystemRoot: system, RELEASE_PATHS: JSON.stringify(paths.map((file) => resolve(file))) },
-      stdio: 'ignore',
-      windowsHide: true,
-      timeout: 15000,
-    },
-  )
+  }
 }
 
 function installer(path, magic) {

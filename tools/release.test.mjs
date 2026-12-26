@@ -203,6 +203,11 @@ test('sign rejects empty, oversized, malformed and missing installer files', (t)
 
 test('rejects a linked release directory and symlinked installer files', (t) => {
   const { key, dir, file, run } = fixture(t)
+  if (process.platform === 'win32') {
+    const alias = join(dir, '../parent-alias')
+    symlinkSync(join(dir, '..'), alias, 'junction')
+    run(['sign', tag, join(alias, 'build output')], false, key)
+  }
   const link = join(dir, '../link')
   symlinkSync(dir, link, process.platform === 'win32' ? 'junction' : 'dir')
   run(['sign', tag, link], false, key)
