@@ -1,8 +1,10 @@
-# Изменения в WirePilot
+# Contributing to WirePilot
 
-Для интерфейса нужны Node.js 24, npm и современный браузер. Для нативной части установи стабильный Rust и инструменты своей платформы по [инструкции](desktop/BUILD.md). У ядра и приложения Tauri отдельные манифесты и lock-файлы. Выполняй команды из корня проекта.
+To work on the UI, install Node.js 24, npm, and a modern browser. For the native code, install stable Rust and the [build tools for your platform](desktop/BUILD.md). The core and the Tauri app have separate Cargo manifests and lockfiles.
 
-## Локальная проверка
+## Run checks locally
+
+Run these commands from the repository root.
 
 ```sh
 npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
@@ -14,28 +16,28 @@ cargo test --locked --features desktop
 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
-Браузерные тесты открывают локальную HTML-страницу в одноразовом контексте Playwright без сети. По умолчанию нужен Microsoft Edge. Для установленного Chrome задай `WIREPILOT_BROWSER=chrome`. Тесты Tauri требуют собранного `desktop/dist`, который создаёт команда npm выше. На macOS можно использовать `bash desktop/check-macos.sh --setup`.
+Browser tests open a local HTML file in a fresh Playwright context with networking disabled. They use Microsoft Edge by default. To use an installed copy of Chrome, set `WIREPILOT_BROWSER=chrome`. The Tauri tests require `desktop/dist`, which the npm test command builds. On macOS, you can run `bash desktop/check-macos.sh --setup`.
 
-Если у тебя есть проверенное транспортное ядро, укажи абсолютный путь к нему через `WIREPILOT_CORE`. Следующие проверки передают синтетические конфигурации в команду `check`, без запуска прокси.
+If you have a verified copy of the transport engine, set `WIREPILOT_CORE` to the absolute path of its executable. The following tests pass synthetic configurations to the engine’s `check` command without starting a proxy.
 
 ```sh
 cargo test --locked --features desktop pinned_desktop_dns_schema -- --ignored
 ```
 
-На Windows дополнительно выполни
+On Windows, run this additional check.
 
 ```sh
 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml pinned_sing_box_schema_check -- --ignored
 ```
 
-Для реальных подключений нужна отдельная тестовая система. Сравни путь выбранного приложения и контрольной программы, проверь поведение после отключения. В описании изменения укажи ОС, сценарий, результаты и непроверенные случаи.
+Use a separate test system for live connections. Compare the network paths of the selected app and a control app, then check how both behave after disconnecting. In your change summary, include the operating system, the scenario you tested, the results, and any cases you left untested.
 
-## Что отправлять на ревью
+## Prepare changes for review
 
-- Для примеров подходят домены `.test`, `.invalid` и зарезервированные адреса документации, например `192.0.2.1` и `2001:db8::1`. Создавай тестовые данные с нуля.
-- Снимки интерфейса делай в автономном демо без настоящих профилей. Проверь видимые данные и метаданные файла. При намеренном изменении изображения обнови его SHA-256 в [проверке индекса](tools/check-public.mjs).
-- Храни сборки в `artifacts/`. Не добавляй профили, резервные копии приложений, сертификаты, локальные скрипты развёртывания, логи и бинарники. Для сообщения об уязвимости смотри [SECURITY.md](SECURITY.md).
-- Перед коммитом проверь автора Git, добавь файлы поимённо и просмотри изменения. Перед отправкой ветки проверь историю с [Gitleaks](https://github.com/gitleaks/gitleaks) версии 8. Сканеры помогают найти подозрительные места, но не распознают все личные названия и данные внутри изображений.
+- Create test data from scratch. Use domains under `.test` or `.invalid` and IP addresses reserved for documentation, such as `192.0.2.1` and `2001:db8::1`.
+- Take screenshots in the offline demo without real profiles. Check both the visible content and the file metadata. If you intentionally change an image, update its SHA-256 checksum in the [Git index checker](tools/check-public.mjs).
+- Keep builds in `artifacts/`. Leave profiles, application backups, certificates, local deployment scripts, logs, and binaries out of Git. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
+- Before committing, check your Git author identity, stage files by name, and review the staged changes. Before pushing your branch, scan the history with [Gitleaks](https://github.com/gitleaks/gitleaks) v8. Scanners can flag suspicious content, but they can miss personal names and data embedded in images.
 
 ```sh
 git diff --cached

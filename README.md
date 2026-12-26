@@ -1,54 +1,62 @@
 # WirePilot
 
-Настольный клиент для Windows x64 и macOS на Apple Silicon. Можно направить выбранные приложения через прокси, оставить остальные на обычном маршруте и отдельно подключить VPN. WirePilot не требует переключать системный прокси.
+WirePilot routes selected apps through a proxy on Windows x64 and Macs with Apple silicon. Other apps keep using the operating system’s routes. You can connect to a VPN independently and leave the system proxy settings unchanged.
 
-![Обзор в деморежиме с вымышленными провайдерами и правилами приложений](docs/overview.png)
+![WirePilot’s Russian-language dashboard showing two demo providers and four per-app routing rules](docs/overview.png)
 
-## Попробовать без VPN
+## Try the offline demo
 
-Для демо нужны только Node.js 24 и npm. Из корня репозитория выполни
+You only need Node.js 24 and npm. Run these commands from the repository root.
 
 ```sh
 npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
 npm --prefix desktop run build
 ```
 
-Открой `desktop/dist-preview/WirePilot.html`. В нём можно поменять порядок провайдеров, добавить правило для приложения и имитировать отказ основного сервера. Все подключения в демо виртуальные. Вводить свои подписки и ключи не нужно.
+Open `desktop/dist-preview/WirePilot.html` in a browser. Reorder the providers, add an app rule, or simulate a failure of the primary server. The demo simulates all connections. Leave your real subscriptions and keys out of it.
 
-## Что умеет клиент
+## Features
 
-- Принимает HTTP CONNECT и SOCKS5 на одном локальном порту. Сначала ищет свободный порт на `127.0.0.1`, начиная с 2316.
-- Импортирует подписки и настройки серверов. Поддерживает варианты VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и TUIC в пределах реализованных параметров.
-- Проверяет выход по HTTPS, при отказе пробует резервы по порядку. Возврат на основной сервер ручной.
-- Выбирает первое включённое правило, подходящее приложению. Правило может отправить трафик через прокси или оставить прямой маршрут.
-- Отдельно управляет установленным Cisco Secure Client или запускает OpenConnect для совместимого VPN с клиентским сертификатом. Оба варианта необязательны.
+- **Local proxy.** HTTP CONNECT and SOCKS5 share a single port on `127.0.0.1`. WirePilot looks for a free port starting at 2316.
+- **Provider import.** Import subscriptions and server configurations for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, and TUIC. Supported options vary by protocol.
+- **Failover.** WirePilot checks the active connection over HTTPS. If it fails, WirePilot tries backup servers in order. You choose when to switch back to the primary server.
+- **Per-app routing.** The first enabled rule that matches an app determines whether its traffic goes through the proxy or follows the direct route.
+- **Optional VPN.** Control an existing Cisco Secure Client installation or use OpenConnect with a compatible VPN and a client certificate.
 
-## Собрать и запустить
+## Build and run
 
-[Инструкция по сборке](desktop/BUILD.md) описывает инструменты, входные файлы и сверку контрольных сумм. В Git хранятся исходники. Драйверы и сторонние бинарники собираются или подготавливаются отдельно. Текущие сборки экспериментальные, без подписи издателя для Windows и без нотарификации Apple. Опубликованного канала автообновлений нет.
+The [build guide](desktop/BUILD.md) lists the tools and input files for each platform and explains how to verify their checksums. You’ll need to build or obtain the drivers and third-party binaries separately.
 
-| | Windows x64 | macOS 13+ arm64 |
+Builds are experimental. Windows builds lack a publisher signature, and macOS builds have not been notarized by Apple. There is no public update channel yet.
+
+| Feature | Windows x64 | macOS 13+ arm64 |
 |---|---|---|
-| Локальный прокси | Запусти `WirePilot.exe` вместе с каталогом `bin` той же сборки | Открой `WirePilot.app` |
-| Правила приложений | Для перехвата TCP и UDP по IPv4 нужны права администратора, ProxyBridgeCore и WinDivert | Для TCP по IPv4 нужен отдельно установленный ProxyBridge 4.3.0 и разрешение его сетевого расширения |
-| OpenConnect | Использует комплект Windows и сертификат текущего пользователя | Установи `WirePilotVPN.pkg` из того же выпуска. При обновлении замени и приложение, и пакет |
+| Local proxy | Run `WirePilot.exe` with the matching `bin` directory alongside it. | Open `WirePilot.app`. |
+| Per-app rules | Intercepting TCP and UDP over IPv4 requires administrator privileges, ProxyBridgeCore, and WinDivert. | To intercept TCP over IPv4, install ProxyBridge 4.3.0 separately and approve its network extension. |
+| OpenConnect | Uses the bundled Windows client and a certificate from the current user’s certificate store. | Install `WirePilotVPN.pkg` from the same release. Update the app and the package together. |
 
-До импорта проверь переключатели на обзоре. После добавления первого доступного сервера клиент может сразу начать подключение. Для работы только через явный прокси отключи перехват и укажи адрес с обзора в нужной программе. Автозагрузка и подключение при запуске настраиваются отдельно. Для полного выхода используй меню значка приложения.
+**Check the dashboard switches before importing a server.** WirePilot may connect as soon as you add the first available server. To use only the explicit proxy, turn off interception and enter the address shown on the dashboard in your app’s proxy settings.
 
-**Границы защиты.** Не полагайся на WirePilot как на гарантию блокировки прямого трафика. IPv6, DNS, локальные сети, уже открытые сокеты и потеря процесса могут дать другой маршрут. В macOS UDP остаётся вне перехвата. В Windows задействованы временные правила брандмауэра для TCP 34010 и UDP 34011. VPN может изменить системные маршруты и DNS. Журнал показывает соединения и совпадения с правилами. Фактический выход проверяй независимо.
+Starting WirePilot at login and connecting automatically are separate settings. To quit completely, open the WirePilot menu from the Windows system tray or the macOS menu bar.
 
-## Данные и сетевые обращения
+### Routing limits
 
-- При добавлении или обновлении подписки [загрузчик](desktop/src-tauri/src/imports/download.rs) обращается по HTTPS к указанному адресу через маршруты ОС, без явного прокси. Запрос содержит версию WirePilot. Для проверки задержки возможен прямой TCP-запрос к серверу провайдера.
-- При подключении и примерно раз в две минуты [проверка доступности](desktop/src-tauri/src/health.rs) отправляет HTTPS-запрос через выбранный выход на `www.gstatic.com/generate_204`. При некоторых ошибках ответа используется `www.microsoft.com`. При сбоях возможны дополнительные проверки.
-- Для имени сервера провайдера в автоматическом режиме сначала используется системный DNS. При ошибке разрешения подходящего домена возможна повторная попытка через Cloudflare DNS over HTTPS (`1.1.1.1`) до подключения к серверу. В настройках провайдера можно выбрать только системный DNS. Эта настройка не управляет DNS других приложений.
-- Данные источников защищены DPAPI в Windows, на Mac ключи шифрования хранятся в Связке ключей. Настройки интерфейса и правила хранятся отдельно в локальном хранилище WebView. Копии приложения с тем же идентификатором могут использовать общие данные пользователя.
-- Конфигурации, журнал и скриншоты могут раскрыть адреса, пути и секреты. Для отчётов об ошибках используй вымышленные значения. Подробнее в [политике безопасности](SECURITY.md).
+WirePilot cannot guarantee that all direct traffic is blocked. IPv6, DNS, local networks, existing sockets, and process failures can all affect which route a connection takes. On macOS, interception does not cover UDP. On Windows, WirePilot creates temporary firewall rules for TCP port 34010 and UDP port 34011. Connecting to a VPN can change system routes and DNS settings.
 
-## Разработка
+The connection log shows connections and matching rules. Verify the actual network path independently.
 
-[Ядро и управление процессами](src/) · [Интерфейс](desktop/src/) · [Нативная часть Tauri](desktop/src-tauri/src/) · [Транспорт](desktop/core/) · [OpenConnect](desktop/openconnect/) · [Тесты и изменения](CONTRIBUTING.md)
+## Data and network requests
 
-## Лицензия
+- **Subscriptions.** When you add or refresh a subscription, the [downloader](desktop/src-tauri/src/imports/download.rs) contacts the supplied URL over HTTPS using the operating system’s routes, without an explicit proxy. The request includes the WirePilot version. Latency checks may open a direct TCP connection to the provider’s server.
+- **Health checks.** On connection and roughly every two minutes while connected, WirePilot sends an [HTTPS HEAD request](desktop/src-tauri/src/health.rs) through the selected proxy to `www.gstatic.com/generate_204`. Some response errors trigger a second request to `www.microsoft.com`. Connection failures may trigger extra checks.
+- **Provider DNS.** In automatic mode, WirePilot first asks the system resolver for the provider server’s address. If an eligible hostname fails to resolve, WirePilot may retry through Cloudflare DNS over HTTPS (`1.1.1.1`) before connecting to the server. To disable this fallback, select the system resolver in the provider’s DNS settings. This setting does not control DNS lookups by other apps.
+- **Local storage.** Windows protects imported provider data with DPAPI. On macOS, the encryption keys are stored in Keychain. WirePilot stores interface settings and rules separately in WebView local storage. Copies of the app with the same identifier may share user data.
+- **Bug reports.** Configurations, connection logs, and screenshots can expose addresses, paths, and secrets. Use synthetic examples when reporting issues. See the [security policy](SECURITY.md).
 
-Оригинальный код WirePilot доступен по [MIT](LICENSE). У движков, библиотек и драйверов [отдельные условия](THIRD_PARTY.md). Перед распространением комплекта проверь их для конкретной сборки.
+## Development
+
+[Core and process management](src/) · [Interface](desktop/src/) · [Native Tauri code](desktop/src-tauri/src/) · [Transport](desktop/core/) · [OpenConnect](desktop/openconnect/) · [Testing and contributing](CONTRIBUTING.md)
+
+## License
+
+WirePilot’s original code is available under the [MIT License](LICENSE). Engines, libraries, and drivers have [separate license terms](THIRD_PARTY.md). Check the terms for the exact versions in your build before distributing binaries.

@@ -1,9 +1,9 @@
-# Локальные настройки, профили и секреты
+# Local settings, profiles, and secrets
 .env
 .env.*
 !.env.example
 /.local/
-# AGENTS.local.md и другие локальные заметки
+# AGENTS.local.md and other local notes
 *.local.md
 /private/
 /profiles/
@@ -45,7 +45,7 @@ shared_preferences.json
 *.cer
 *.mobileprovision
 
-# Данные приложений и диагностика
+# Application data and diagnostics
 *.db
 *.db-*
 *.sqlite
@@ -65,7 +65,7 @@ shared_preferences.json
 /artifacts/
 /captures/
 
-# Образы ВМ, установщики и сторонние бинарники
+# Virtual machine images, installers, and third-party binaries
 *.iso
 *.iso.part
 *.vhd
@@ -94,7 +94,7 @@ shared_preferences.json
 *.pdb
 *.dSYM/
 
-# Сборка и рабочая среда
+# Build output and development tools
 target/
 node_modules/
 dist/
