@@ -39,6 +39,7 @@ func engineContext(ctx context.Context) context.Context {
 	shadowsocks.RegisterOutbound(out)
 	hysteria2.RegisterOutbound(out)
 	tuic.RegisterOutbound(out)
+	outbound.Register(out, "wireguard", newWireGuard)
 	resolvers := dns.NewTransportRegistry()
 	local.RegisterTransport(resolvers)
 	transport.RegisterHTTPS(resolvers)

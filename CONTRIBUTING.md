@@ -24,13 +24,13 @@ If you have a verified copy of the transport engine, set `WIREPILOT_CORE` to the
 cargo test --locked --features desktop pinned_desktop_dns_schema -- --ignored
 ```
 
-On Windows, run this additional check.
+Run this additional check on Windows and Apple silicon macOS. With `WIREPILOT_CORE` set, `desktop/check-macos.sh` runs both schema checks automatically.
 
 ```sh
 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml pinned_sing_box_schema_check -- --ignored
 ```
 
-Use a separate test system for live connections. Compare the network paths of the selected app and a control app, then check how both behave after disconnecting. In your change summary, include the operating system, the scenario you tested, the results, and any cases you left untested.
+Verify changes on both Windows and Apple silicon macOS. Include the browser suite on both platforms. Use a separate test system for live connections. Compare the network paths of the selected app and a control app, then check how both behave after disconnecting. In your change summary, include the operating system, the scenario you tested, the results, and any cases you left untested.
 
 ## Hosted checks
 

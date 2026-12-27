@@ -29,11 +29,15 @@ cargo test --locked --features desktop --lib --bin wirepilot
   fi
   npm run build
   if [[ -n "${WIREPILOT_BROWSER:-}" ]]; then
-    node --test tests/*.test.mjs
+    node --test --test-concurrency=1 tests/*.test.mjs
   else
     node --test tests/model.test.mjs
   fi
 )
 manifest=desktop/src-tauri/Cargo.toml
 cargo test --locked --manifest-path "$manifest"
+if [[ -n "${WIREPILOT_CORE:-}" ]]; then
+  cargo test --locked --features desktop --lib pinned_desktop_dns_schema -- --ignored
+  cargo test --locked --manifest-path "$manifest" pinned_sing_box_schema_check -- --ignored
+fi
 cargo build --locked --manifest-path "$manifest"

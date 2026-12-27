@@ -21,7 +21,18 @@ pub fn inspect(text: Option<String>, png: Option<String>) -> Result<Stored> {
         }
         _ => return Err(INVALID),
     };
-    let payload = Payload::input(&text)?;
+    preview(Payload::input(&text)?)
+}
+
+pub fn inspect_zip(data: String) -> Result<Stored> {
+    if data.len() > MAX_DOCUMENT.div_ceil(3) * 4 {
+        return Err("invalid_archive");
+    }
+    let bytes = STANDARD.decode(data).map_err(|_| "invalid_archive")?;
+    preview(super::archive::configs(&bytes)?)
+}
+
+fn preview(payload: Payload) -> Result<Stored> {
     let id = format!("preview:{}", uuid::Uuid::new_v4());
     let stored = payload.describe(id.clone());
     *PREVIEW.lock().map_err(|_| INVALID)? = Some(Preview {
@@ -93,11 +104,10 @@ impl Payload {
             return Err(INVALID);
         }
         let input = formats::trim(text);
-        if input.starts_with("[Interface]")
-            || input
-                .lines()
-                .take(32)
-                .any(|s| matches!(s.trim(), "client" | "dev tun" | "[Interface]" | "[Peer]"))
+        if input
+            .lines()
+            .take(32)
+            .any(|s| matches!(s.trim(), "client" | "dev tun"))
         {
             return Err("vpn_profile");
         }
@@ -110,12 +120,6 @@ impl Payload {
             .any(|p| lower.starts_with(p))
         {
             return Err("protected_link");
-        }
-        if ["vpn://", "amneziawg://", "wg://", "wireguard://"]
-            .iter()
-            .any(|p| lower.starts_with(p))
-        {
-            return Err("vpn_profile");
         }
         if lower.starts_with("ssconf://") {
             return Self::parse(&format!("https://{}", &input["ssconf://".len()..]));

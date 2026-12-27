@@ -7,7 +7,7 @@ use wirepilot::{Listener, MAX_PROFILES, Profile};
 #[cfg(test)]
 mod tests;
 
-const MAX_LINE: u64 = 8192;
+const MAX_LINE: u64 = 32 * 1024;
 
 // Only constant error codes may cross the control pipe. Both parser and
 // child diagnostics can contain credentials.

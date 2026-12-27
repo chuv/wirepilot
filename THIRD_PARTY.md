@@ -9,6 +9,8 @@ WirePilot runs the transport engine in a separate process. WirePilot’s `deskto
 - [hiddify-sing-box](https://github.com/hiddify/hiddify-sing-box/blob/0a02b7729f6a211436bb8bdcd8696c283eb27767/LICENSE) includes sing-box code © 2022 nekohasekai, licensed under GPL-3.0-or-later. The license file also includes a notice about use of the name. The WirePilot build changes monitoring behavior and the DNS and TLS timeouts. It uses a custom entry point and supports a limited set of protocols. The compiled Go binary includes third-party code.
 - The fork uses [wireguard-go](https://github.com/hiddify/wireguard-go/blob/b12022450359150cfb54790bc7316dee899e2336/LICENSE) through a Go module replacement. Retain the notices required by each module's license.
 
+The WireGuard provider uses [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20261221) and the [gVisor network stack](https://github.com/google/gvisor). WirePilot registers a userspace outbound for a single peer. No WireGuard service, kernel module or additional network driver is installed.
+
 ## Traffic interception and VPN
 
 | Component | How WirePilot uses it |
@@ -21,7 +23,7 @@ WirePilot runs the transport engine in a separate process. WirePilot’s `deskto
 
 ## Application and user interface
 
-The two `Cargo.lock` files list Rust dependencies. The desktop importer decodes PNG images locally with [png](https://github.com/image-rs/image-png) and reads QR codes with [quircs](https://github.com/dignifiedquire/quircs). `desktop/package-lock.json` lists UI dependencies. The UI build copies the notices for React, React DOM, Scheduler, Tauri API, Lucide, Inter, country-flag-icons, and world-atlas into both `notices.txt` and the offline demo. Third-party product names indicate compatibility.
+The two `Cargo.lock` files list Rust dependencies. The desktop importer decodes PNG images locally with [png](https://github.com/image-rs/image-png) and reads QR codes with [quircs](https://github.com/dignifiedquire/quircs). It reads WireGuard archives with [zip](https://github.com/zip-rs/zip2) and compressed Amnezia client exports with [flate2](https://github.com/rust-lang/flate2-rs). `desktop/package-lock.json` lists UI dependencies. The UI build copies the notices for React, React DOM, Scheduler, Tauri API, Lucide, Inter, country-flag-icons, and world-atlas into both `notices.txt` and the offline demo. Third-party product names indicate compatibility.
 
 ## Before distributing binaries
 

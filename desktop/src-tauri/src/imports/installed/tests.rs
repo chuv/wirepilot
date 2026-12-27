@@ -28,12 +28,17 @@ fn hiddify_reads_live_wal_and_does_not_create_sidecars_after_shutdown() {
     assert_eq!(scan.rows.len(), 1);
     assert_eq!(scan.rows[0].1.metadata.interval_hours, Some(6));
     assert!(before == fs::read(&wal).unwrap());
+    // Apple's SQLite may retain sidecars after closing the final connection.
+    // Test a checkpointed database without sidecars on both platforms.
+    sqlite::write_fixture(&db, &[c"PRAGMA wal_checkpoint(TRUNCATE)"]);
     drop(writer);
-    assert!(!wal.exists());
-    assert_eq!(folder(&data).unwrap().rows.len(), 1);
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
-    fs::write(&wal, "detached").unwrap();
-    let stale = folder(&base).unwrap();
+    let closed = base.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::copy(&db, closed.join("db.sqlite")).unwrap();
+    assert_eq!(folder(&closed).unwrap().rows.len(), 1);
+    assert_eq!(fs::read_dir(&closed).unwrap().count(), 1);
+    fs::write(closed.join("db.sqlite-wal"), "detached").unwrap();
+    let stale = folder(&closed).unwrap();
     assert!(stale.rows.is_empty());
     assert_eq!(stale.warnings, ["hiddify_db"]);
 }

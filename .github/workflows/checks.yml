@@ -48,4 +48,4 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - if: runner.os == 'macOS'
-        run: bash desktop/check-macos.sh --setup
+        run: WIREPILOT_BROWSER=chrome bash desktop/check-macos.sh --setup

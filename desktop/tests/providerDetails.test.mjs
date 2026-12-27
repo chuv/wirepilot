@@ -99,6 +99,16 @@ async function open(t) {
           const handle = 'preview:' + ++serial
           if (args.text === 'first line\nsecond line' && args.png === null)
             preview = { ...data, ...quota, id: handle, kind: 'config' }
+          else if (args.archive === btoa('wireguard-zip'))
+            preview = {
+              kind: 'config',
+              id: handle,
+              servers: 2,
+              tunnel: 'WireGuard / AmneziaWG',
+              title: 'WireGuard',
+            }
+          else if (args.text === 'vpn://synthetic-only')
+            preview = { kind: 'config', id: handle, servers: 1, tunnel: 'AmneziaWG', title: 'AmneziaVPN' }
           else if (args.text === null && args.png === null)
             preview = { kind: 'vless', id: handle, servers: 1 }
           else if (args.text === null && args.png === btoa('synthetic-png'))
@@ -350,4 +360,29 @@ test('folder picker cancellation preserves results, only new cached profiles are
   )
   assert.equal(providers[1].source, 'v2rayN')
   assert.equal(providers[1].origin, 'b'.repeat(64))
+})
+
+test('WG archives and Amnezia client links explain per-app scope before creating a copy', async (t) => {
+  for (const archive of [true, false]) {
+    const { page, button, saved } = await open(t)
+    await button('Добавить провайдера').click()
+    if (archive)
+      await page.getByLabel('Файл конфигурации').setInputFiles({
+        name: 'hidden.zip',
+        mimeType: 'application/zip',
+        buffer: Buffer.from('wireguard-zip'),
+      })
+    else await page.getByLabel('Ссылка на подписку или сервер').fill('vpn://synthetic-only')
+    await button('Добавить').click()
+    await button('Импортировать').waitFor()
+    const preview = await page.getByRole('dialog').innerText()
+    assert.match(preview, /AmneziaWG.+только для выбранных приложений/)
+    assert.doesNotMatch(preview, /hidden.zip|synthetic-only|wireguard-zip/)
+    assert.equal((await saved()).length, 1)
+    await button('Импортировать').click()
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    const plan = await saved()
+    assert.equal(plan[1].title, archive ? 'WireGuard' : 'AmneziaVPN')
+    assert.doesNotMatch(JSON.stringify(plan), /hidden.zip|vpn:|synthetic-only|wireguard-zip/)
+  }
 })

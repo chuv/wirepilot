@@ -5,6 +5,8 @@ use serde::Serialize;
 use std::path::Path;
 
 #[cfg(any(windows, target_os = "macos"))]
+mod archive;
+#[cfg(any(windows, target_os = "macos"))]
 mod clash;
 #[cfg(windows)]
 mod clipboard;
@@ -34,6 +36,8 @@ pub(crate) mod vault;
 #[cfg(target_os = "macos")]
 #[path = "imports/keychain.rs"]
 pub(crate) mod vault;
+#[cfg(any(windows, target_os = "macos"))]
+mod wireguard;
 #[cfg(any(windows, target_os = "macos"))]
 mod xray;
 #[cfg(any(windows, target_os = "macos"))]
@@ -69,6 +73,8 @@ struct Metadata {
 #[derive(Serialize)]
 pub struct Stored {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tunnel: Option<&'static str>,
     kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     servers: Option<usize>,
@@ -258,7 +264,7 @@ pub fn save(dir: &Path, source: String) -> Result<Stored> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use input::{discard, inspect};
+pub use input::{discard, inspect, inspect_zip};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn inspect(_: Option<String>, _: Option<String>) -> Result<Stored> {
@@ -266,6 +272,10 @@ pub fn inspect(_: Option<String>, _: Option<String>) -> Result<Stored> {
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn discard(_: &str) {}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn inspect_zip(_: String) -> Result<Stored> {
+    Err("unsupported_platform")
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn discover(_: &Path, _: Vec<String>, _: bool) -> Result<Option<Discovery>> {
@@ -365,8 +375,22 @@ impl Payload {
     }
 
     fn describe(&self, id: String) -> Stored {
+        let wg = self
+            .nodes
+            .iter()
+            .any(|n| n["type"] == "wireguard" && n.get("amnezia").is_none());
+        let awg = self
+            .nodes
+            .iter()
+            .any(|n| n["type"] == "wireguard" && n.get("amnezia").is_some());
         Stored {
             id,
+            tunnel: match (wg, awg) {
+                (true, true) => Some("WireGuard / AmneziaWG"),
+                (true, false) => Some("WireGuard"),
+                (false, true) => Some("AmneziaWG"),
+                _ => None,
+            },
             kind: self.kind.clone(),
             servers: (!self.nodes.is_empty()).then_some(self.nodes.len()),
             origin: self.origin.clone(),

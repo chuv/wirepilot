@@ -443,34 +443,81 @@ fn native_quic_tolerates_only_known_xray_preferences() {
     assert!(parse(&json!({"finalmask":{"udp":[]}})).is_err());
 }
 
+fn wg_endpoint() -> Value {
+    json!({"type":"wireguard","tag":"Test","address":"10.77.0.2/32",
+    "private_key":STANDARD.encode([1;32]),"peers":[{
+        "address":"192.0.2.1","port":51820,"public_key":STANDARD.encode([2;32]),
+        "allowed_ips":["192.0.2.0/24"],"persistent_keepalive_interval":25
+    }]})
+}
+
 #[test]
-#[cfg(windows)]
-#[ignore = "Requires the pinned sing-box build in artifacts/core-windows-amd64 or WIREPILOT_CORE"]
+fn wireguard_json_and_yaml_preserve_route_limits_without_a_system_interface() {
+    let endpoint = wg_endpoint();
+    let raw = json!({"endpoints":[endpoint],"outbounds":[{"type":"direct"}]});
+    let payload = formats::document(&raw.to_string()).unwrap();
+    assert_eq!(payload.nodes.len(), 1);
+    assert_eq!(payload.nodes[0]["allowed_ips"], json!(["192.0.2.0/24"]));
+    let yaml = format!(
+        "proxies:\n- name: Test\n  type: wireguard\n  ip: 10.77.0.2\n  private-key: {}\n  public-key: {}\n  server: 192.0.2.1\n  port: 51820\n  allowed-ips: [192.0.2.0/24]\n  persistent-keepalive: 25",
+        STANDARD.encode([1; 32]),
+        STANDARD.encode([2; 32])
+    );
+    let from_yaml = formats::document(&yaml).unwrap();
+    assert!(from_yaml.nodes == payload.nodes);
+    let editor = formats::export(&payload).unwrap();
+    assert!(formats::document(&editor).unwrap().nodes == payload.nodes);
+    for value in [
+        json!({"system":true}),
+        json!({"listen_port":51820}),
+        json!({"peers":[]}),
+        json!({"detour":"external"}),
+    ] {
+        let mut bad = endpoint.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        assert!(formats::document(&bad.to_string()).is_err());
+    }
+}
+
+#[test]
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+#[ignore = "Requires the pinned desktop core in artifacts or WIREPILOT_CORE"]
 fn pinned_sing_box_schema_check() {
     use sha2::{Digest, Sha256};
+    #[cfg(windows)]
+    use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
     use std::{
         io::Write,
-        os::windows::{fs::OpenOptionsExt, process::CommandExt},
         process::{Command, Stdio},
     };
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../artifacts/core-windows-amd64/sing-box.exe");
+    #[cfg(windows)]
+    let (binary, expected) = (
+        "core-windows-amd64/sing-box.exe",
+        include_str!("../../../core/windows-amd64.sha256"),
+    );
+    #[cfg(target_os = "macos")]
+    let (binary, expected) = (
+        "core-darwin-arm64/sing-box",
+        include_str!("../../../core/darwin-arm64.sha256"),
+    );
     let path = std::env::var_os("WIREPILOT_CORE")
         .map(std::path::PathBuf::from)
-        .unwrap_or(path);
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&path)
-        .unwrap();
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../artifacts")
+                .join(binary)
+        });
+    let mut options = fs::OpenOptions::new();
+    #[cfg(windows)]
+    options.share_mode(1);
+    let mut file = options.read(true).open(&path).unwrap();
     let mut digest = Sha256::new();
     std::io::copy(&mut file, &mut digest).unwrap();
-    assert_eq!(
-        format!("{:x}", digest.finalize()),
-        include_str!("../../../core/windows-amd64.sha256").trim()
-    );
+    assert_eq!(format!("{:x}", digest.finalize()), expected.trim());
     let mut rows = formats::document(YAML).unwrap().nodes;
+    rows.extend(formats::document(&wg_endpoint().to_string()).unwrap().nodes);
     rows.extend(formats::document(&outline().to_string()).unwrap().nodes);
     rows.extend(formats::document(&xray().to_string()).unwrap().nodes);
     rows.extend(
@@ -492,9 +539,11 @@ fn pinned_sing_box_schema_check() {
     }
     for (index, node) in rows.iter().enumerate() {
         let config = render(node);
-        let mut child = Command::new(&path)
+        let mut cmd = Command::new(&path);
+        #[cfg(windows)]
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let mut child = cmd
             .arg("check")
-            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

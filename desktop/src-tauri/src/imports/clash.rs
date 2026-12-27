@@ -180,6 +180,51 @@ fn tls(fields: &mut Fields) -> Option<Value> {
     Some(tls)
 }
 
+fn wireguard(fields: &mut Fields, out: &mut Value) -> Option<()> {
+    out["peer_public_key"] = fields.remove("public-key")?;
+    out["private_key"] = fields.remove("private-key")?;
+    if let Some(psk) = fields.remove("pre-shared-key") {
+        out["pre_shared_key"] = psk;
+    }
+    let mut addrs = Vec::new();
+    for (key, bits) in [("ip", 32), ("ipv6", 128)] {
+        if let Some(v) = fields.remove(key) {
+            let text = v.as_str()?;
+            let address = text.split('/').next()?.parse::<std::net::IpAddr>().ok()?;
+            if address.is_ipv4() != (bits == 32) {
+                return None;
+            }
+            addrs.push(if text.contains('/') {
+                text.to_owned()
+            } else {
+                format!("{text}/{bits}")
+            });
+        }
+    }
+    out["local_address"] = json!(addrs);
+    for (src, dst) in [
+        ("mtu", "mtu"),
+        ("persistent-keepalive", "persistent_keepalive_interval"),
+    ] {
+        if let Some(v) = fields.remove(src) {
+            out[dst] = json!(number(v)?);
+        }
+    }
+    for (src, dst) in [
+        ("dns", "dns"),
+        ("allowed-ips", "allowed_ips"),
+        ("amnezia-wg-option", "amnezia"),
+    ] {
+        if let Some(v) = fields.remove(src) {
+            out[dst] = v;
+        }
+    }
+    if !flag(fields, "remote-dns-resolve", true)? {
+        return None;
+    }
+    Some(())
+}
+
 pub(super) fn project(row: &Value) -> Option<(Value, String)> {
     let mut fields = row.as_object()?.clone();
     let name = fields.remove("name")?.as_str()?.to_owned();
@@ -215,6 +260,7 @@ pub(super) fn project(row: &Value) -> Option<(Value, String)> {
         out["password"] = fields.remove("password")?;
     }
     match kind {
+        "wireguard" => wireguard(&mut fields, &mut out)?,
         "vless" => {
             if let Some(flow) = fields.remove("flow") {
                 out["flow"] = flow;

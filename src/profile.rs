@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 mod node;
+mod wireguard;
 
 const INVALID: &str = "invalid_profile";
 
@@ -22,6 +23,7 @@ fn read_protocol<'de, D: Deserializer<'de>>(input: D) -> Result<Protocol, D::Err
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Protocol {
     Node(Box<node::Node>),
+    Wireguard(Box<wireguard::Tunnel>),
     Vless {
         server: String,
         server_port: u16,
@@ -82,12 +84,19 @@ fn vless(server: &str, port: u16, uuid: &str) -> Result<Value, &'static str> {
 }
 
 impl Profile {
-    /// Validate the two persisted provider schemas at the same boundary as
+    /// Validate the persisted provider schemas at the same boundary as
     /// the supervisor. Test and diagnostic profiles are never imports.
     pub fn valid_provider(value: &Value) -> bool {
-        matches!(value["type"].as_str(), Some("vless" | "node"))
+        // An AWG profile can carry several inline format strings. Bound it
+        // below the manager's 32 KiB JSON line, including the command itself.
+        let limit = match value["type"].as_str() {
+            Some("wireguard") => 30 * 1024,
+            Some("vless" | "node") => 7168,
+            _ => return false,
+        };
+        value.is_object()
             && value.get("rtc_peer").is_none()
-            && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() < 7168)
+            && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() < limit)
             && serde_json::from_value::<Self>(value.clone())
                 .is_ok_and(|profile| profile.config(12334).is_ok())
     }
@@ -127,6 +136,7 @@ impl Profile {
         }
         let outbound = match &self.0 {
             Protocol::Node(node) => node.render()?,
+            Protocol::Wireguard(tunnel) => tunnel.render()?,
             Protocol::Vless {
                 server,
                 server_port,
@@ -497,7 +507,12 @@ mod tests {
         };
         assert!(!check(b"{}"));
         let id = Uuid::from_u128(42).to_string();
-        let mut inputs = vec![sample(), typed_reality()];
+        let mut inputs = vec![
+            sample(),
+            typed_reality(),
+            wireguard::fixture(false),
+            wireguard::fixture(true),
+        ];
         for outbound in [
             json!({"type":"vmess","uuid":id}),
             json!({"type":"trojan","password":"synthetic"}),

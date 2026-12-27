@@ -87,15 +87,15 @@ try {
 
     Set-Location -LiteralPath $src
     $tags = 'with_quic,with_utls,with_grpc'
-    $entry = "$PSScriptRoot\main.go"
-    & $go test -count=1 -tags $tags $entry "$PSScriptRoot\main_test.go"
+    $entry = @("$PSScriptRoot\main.go", "$PSScriptRoot\wireguard.go", "$PSScriptRoot\wg_config.go")
+    & $go test -count=1 -tags $tags $entry "$PSScriptRoot\main_test.go" "$PSScriptRoot\wireguard_test.go"
     if ($LASTEXITCODE) {throw 'Offline tests failed.'}
     # Go unit tests above run on the build host. Check the Darwin artifact
     # separately on Apple Silicon with the Rust desktop profile renderer.
     if ($mac) {
         $env:GOOS = 'darwin'
         $env:GOARCH = 'arm64'
-        $entry = @($entry, "$PSScriptRoot\watch_darwin.go")
+        $entry += "$PSScriptRoot\watch_darwin.go"
     }
     $exe = Join-Path $Destination $(if ($mac) { 'sing-box' } else { 'sing-box.exe' })
     & $go build -tags $tags -ldflags '-s -w' -o $exe $entry

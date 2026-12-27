@@ -32,6 +32,8 @@ uuid = {version = "1", features = ["v4"]}
 wirepilot = {path = "../..", features = ["desktop"]}
 quircs = "0.10"
 png = "0.18"
+flate2 = "1"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

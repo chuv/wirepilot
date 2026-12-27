@@ -247,6 +247,7 @@ async fn ping_node(
     #[cfg(any(windows, target_os = "macos"))]
     return blocking(move || {
         session::ping_node(
+            &app.state::<Desktop>().core,
             &source_dir(&app)?,
             &id,
             index,
@@ -298,8 +299,17 @@ async fn save_source(app: AppHandle, source: String) -> Result<imports::Stored> 
 }
 
 #[tauri::command]
-async fn inspect_source(text: Option<String>, png: Option<String>) -> Result<imports::Stored> {
-    blocking(move || imports::inspect(text, png)).await
+async fn inspect_source(
+    text: Option<String>,
+    png: Option<String>,
+    archive: Option<String>,
+) -> Result<imports::Stored> {
+    blocking(move || match archive {
+        Some(data) if text.is_none() && png.is_none() => imports::inspect_zip(data),
+        Some(_) => Err("invalid_archive"),
+        None => imports::inspect(text, png),
+    })
+    .await
 }
 
 #[tauri::command]

@@ -14,6 +14,7 @@ export interface Stored extends Quota {
   servers?: number
   origin?: string
   title?: string
+  tunnel?: string
   interval_hours?: number
   refreshed_at?: number
 }

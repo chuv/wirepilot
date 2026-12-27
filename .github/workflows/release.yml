@@ -165,8 +165,7 @@ jobs:
       - name: Test the macOS app and pinned transport schema
         shell: bash
         run: |
-          bash desktop/check-macos.sh --setup
-          cargo test --locked --features desktop --lib pinned_desktop_dns_schema -- --ignored
+          WIREPILOT_BROWSER=chrome bash desktop/check-macos.sh --setup
       - name: Build the app, OpenConnect and the matching VPN helper
         shell: bash
         run: |

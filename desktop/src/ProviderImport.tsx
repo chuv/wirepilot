@@ -64,12 +64,19 @@ function scrubOnDetach(input: HTMLInputElement | null) {
     }
 }
 
-// Rust bounds the dimensions before decoding. Keep the image out of the DOM.
-function pngData(file: Blob) {
+function isZip(file: Blob) {
+  return (
+    ['application/zip', 'application/x-zip-compressed'].includes(file.type) ||
+    (file instanceof File && /\.zip$/i.test(file.name))
+  )
+}
+
+// Binary inputs stay in memory and go straight to native validation.
+function binaryData(file: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result).split(',')[1])
-    reader.onerror = () => reject(Error('invalid_qr'))
+    reader.onerror = () => reject(Error(isZip(file) ? 'invalid_archive' : 'invalid_qr'))
     reader.readAsDataURL(file)
   })
 }
@@ -194,7 +201,10 @@ export function ProviderImport({ pilot: p, close }: Props) {
     if (from === 'clipboard' && !demo) return invoke('inspect_source', { text: null, png: null })
     let value = link
     if (pickedFile && from === 'link') {
-      if (isPng(pickedFile)) return invoke('inspect_source', { text: null, png: await pngData(pickedFile) })
+      if (isZip(pickedFile))
+        return invoke('inspect_source', { text: null, png: null, archive: await binaryData(pickedFile) })
+      if (isPng(pickedFile))
+        return invoke('inspect_source', { text: null, png: await binaryData(pickedFile) })
       value = await pickedFile.text()
     } else if (from === 'clipboard') {
       try {
@@ -239,7 +249,11 @@ export function ProviderImport({ pilot: p, close }: Props) {
         choices = selected.map((src) => ({ value: src, src }))
       } else {
         const value = preview?.value ?? (await single(from))
-        if (!demo && !preview && (value.kind === 'subscription' || value.servers !== 1 || value.skipped)) {
+        if (
+          !demo &&
+          !preview &&
+          (value.kind === 'subscription' || value.servers !== 1 || value.skipped || value.tunnel)
+        ) {
           pending.current = value.id
           setPreview({ from, value })
           setActivity(undefined)
@@ -256,7 +270,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
             throw Error('vault_failed')
           created.push(stored.id)
         }
-        const base = src?.title || stored.title || src?.provider || kindLabels[stored.kind]
+        const base = src?.title || stored.title || src?.provider || stored.tunnel || kindLabels[stored.kind]
         const keepName =
           old &&
           !/^Hiddify \d+(?: \(\d+\))?$/i.test(old.title) &&
@@ -383,6 +397,14 @@ export function ProviderImport({ pilot: p, close }: Props) {
               <small>{download ? 'HTTPS · адрес скрыт' : serverCount(value.servers ?? 0)}</small>
             </div>
           </div>
+          {value.tunnel && (
+            <p>
+              {value.tunnel} будет работать только для выбранных приложений и клиентов локального прокси.
+              Системные маршруты и DNS сохранятся. Для имён, переданных прокси, используется DNS внутри
+              туннеля. Если DNS не задан, WirePilot использует Cloudflare через туннель, когда это разрешено
+              AllowedIPs.
+            </p>
+          )}
           {!!value.skipped && (
             <small className="warn">
               Пропущено серверов — {value.skipped}. Добавятся только совместимые.
@@ -467,6 +489,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
                           {kindLabels[s.kind]} · {s.servers ? serverCount(s.servers) : 'только ссылка'}
                           {s.active && ' · выбран в ' + sourceApp(s)}
                         </small>
+                        {s.tunnel && <small>{s.tunnel} · через локальный прокси</small>}
                         {!!s.skipped && <small className="warn">Пропущено серверов — {s.skipped}</small>}
                         {connected(s) ? (
                           <small className="warn">
@@ -552,7 +575,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
                 type="file"
                 aria-label="Файл конфигурации"
                 hidden
-                accept=".json,.yaml,.yml,.txt,.conf,.ovpn,.png"
+                accept=".json,.yaml,.yml,.txt,.conf,.vpn,.zip,.ovpn,.png"
                 disabled={busy || full}
                 onChange={(e) => {
                   const input = e.target.files?.[0]
@@ -640,10 +663,14 @@ export function ProviderImport({ pilot: p, close }: Props) {
           <small>В автономном примере используй тестовую ссылку. Соединения имитируются.</small>
         ) : (
           <details>
-            <summary>Форматы ссылок, файлов и QR-кодов</summary>
+            <summary>WireGuard, AmneziaVPN и другие форматы</summary>
             <small>
               Ссылки Happ, INCY, v2RayTun, Hiddify, Clash и Outline, подписки по HTTPS. VLESS, VMess, Trojan,
               Shadowsocks, Hysteria2 и TUIC.
+            </small>
+            <small>
+              WireGuard и AmneziaWG — .conf с одним [Peer], ZIP с такими файлами или QR-код. Для AmneziaVPN
+              вставь клиентскую ссылку vpn:// или выбери экспорт .vpn. Доступ администратора не нужен.
             </small>
             <small>
               Файлы до 2 МБ — JSON (Xray, sing-box), Clash YAML, список ссылок, Base64 или один QR-код в PNG

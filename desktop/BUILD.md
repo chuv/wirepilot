@@ -26,7 +26,7 @@ Run [Build-Core.ps1](core/Build-Core.ps1) in PowerShell 7 on Windows x64. The sc
 
 The script copies WirePilot’s [go.mod](core/go.mod) and [go.sum](core/go.sum) into the build directory. Go uses these files to select module versions and verify downloaded modules. With `-Fetch`, the script can download Go 1.26.12, the [hiddify-sing-box](https://github.com/hiddify/hiddify-sing-box/tree/0a02b7729f6a211436bb8bdcd8696c283eb27767) and [wireguard-go](https://github.com/hiddify/wireguard-go/tree/b12022450359150cfb54790bc7316dee899e2336) source archives, and the remaining Go dependencies.
 
-The script verifies the archives, applies the monitoring and timeout patches, checks the patched files, runs local tests, and compares the executable’s SHA-256 hash against the target manifest in [core](core). A stock sing-box binary is incompatible with this build.
+The script verifies the archives, applies the monitoring and timeout patches, checks the patched files, runs local tests, and compares the executable’s SHA-256 hash against the target manifest in [core](core). The private outbound in [wireguard.go](core/wireguard.go) uses the pinned AmneziaWG library and an in-process network stack. A stock sing-box binary is incompatible with this build.
 
 - The output files are `artifacts/core-windows-amd64/sing-box.exe` and `artifacts/core-darwin-arm64/sing-box`. The source files and build tools remain in those directories. Only the core executable goes into the application package.
 - Without `-Fetch`, the script uses the cache in `artifacts/core-cache`. Dependencies vary by target, so the first build for each target may need network access.

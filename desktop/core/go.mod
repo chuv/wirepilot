@@ -3,6 +3,7 @@ module wirepilot/engine
 go 1.25.6
 
 require (
+	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261221
 	github.com/sagernet/sing v0.8.0-beta.11
 	github.com/sagernet/sing-box v1.13.0
 )

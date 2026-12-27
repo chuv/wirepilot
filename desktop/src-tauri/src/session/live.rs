@@ -49,9 +49,47 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+// A second tunnel with the same keys can make a WireGuard server move the
+// existing session to the probe's UDP port. Reserve each pair during tests
+// and promotions. Never persist or log the identity.
+fn wireguard_id(profile: &Value) -> Option<[u8; 32]> {
+    if profile["type"] != "wireguard" {
+        return None;
+    }
+    Some(
+        Sha256::new()
+            .chain_update(profile["private_key"].as_str()?.as_bytes())
+            .chain_update(profile["peer_public_key"].as_str()?.as_bytes())
+            .finalize()
+            .into(),
+    )
+}
+
+static PROBES: std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+struct ProbeLease([u8; 32]);
+impl ProbeLease {
+    fn reserve(id: Option<[u8; 32]>) -> Result<Option<Self>> {
+        let Some(id) = id else { return Ok(None) };
+        if !PROBES.lock().map_err(|_| "probe_busy")?.insert(id) {
+            return Err("probe_busy");
+        }
+        Ok(Some(Self(id)))
+    }
+}
+impl Drop for ProbeLease {
+    fn drop(&mut self) {
+        if let Ok(mut probes) = PROBES.lock() {
+            probes.remove(&self.0);
+        }
+    }
+}
+
 // A candidate owns the actual manager and engine. Promote this exact process
 // after measuring it. Never replay "start" for an already tested endpoint.
 struct Route {
+    wg_id: Option<[u8; 32]>,
     peer: Peer<CoreReport>,
     owner: Binding,
     errors: u64,
@@ -83,6 +121,7 @@ impl Route {
             }
             let owner = r.confirm(None, Some((port, 1)))?.ok_or("profile_offline")?;
             return Ok(Self {
+                wg_id: wireguard_id(profile),
                 peer,
                 owner,
                 errors: 0,
@@ -242,9 +281,10 @@ fn candidate_cause(error: &'static str, category: Option<&str>) -> &'static str 
 }
 
 // Only catalog entries may be timed. TCP measures transport connection time,
-// never claims a successful authenticated tunnel. QUIC nodes use a separate
+// never claims a successful authenticated tunnel. UDP transports use a separate
 // short-lived engine and an end-to-end HTTPS test instead.
 pub fn ping_node(
+    core: &std::sync::Mutex<Session>,
     dir: &Path,
     id: &str,
     index: usize,
@@ -272,6 +312,27 @@ pub fn ping_node(
     if system_dns && secure_dns {
         return Err("invalid_profile");
     }
+    let _lease = if let Some(key) = wireguard_id(&profile) {
+        let session = core.try_lock().map_err(|_| "probe_busy")?;
+        if let Some(route) = &session.route
+            && route.wg_id == Some(key)
+        {
+            if !session
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.source == id && s.selected == index)
+            {
+                return Err("probe_busy");
+            }
+            let listener = route.owner.listener;
+            drop(session);
+            let ms = crate::health::measure(listener.port, listener.pid, &mut None)?;
+            return Ok(json!({"method":"https","ms":ms}));
+        }
+        ProbeLease::reserve(Some(key))?
+    } else {
+        None
+    };
     let host = profile["server"].as_str().ok_or("invalid_profile")?;
     let port = profile["server_port"]
         .as_u64()
@@ -314,10 +375,12 @@ pub fn ping_node(
     if addresses.is_empty() {
         return Err("ping_dns");
     }
-    if matches!(
-        profile["outbound"]["type"].as_str(),
-        Some("hysteria2" | "tuic" | "hysteria")
-    ) {
+    if profile["type"] == "wireguard"
+        || matches!(
+            profile["outbound"]["type"].as_str(),
+            Some("hysteria2" | "tuic" | "hysteria")
+        )
+    {
         return full();
     }
     addresses.sort_by_key(|s| s.is_ipv6());
@@ -626,6 +689,7 @@ impl Session {
         let profile = crate::imports::read_node(path, &selection.source, selection.selected)
             .map_err(|_| "missing_source")?;
         let bundle = self.bundle.as_ref().ok_or("profile_offline")?;
+        let _lease = ProbeLease::reserve(wireguard_id(&profile))?;
         let (next, ms) = match candidate(bundle, &profile, &selection, &mut self.observation) {
             Ok(r) => r,
             Err(error) => {
@@ -998,6 +1062,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tunnel_probes_are_exclusive_per_key_pair() {
+        let mut row = json!({"type":"wireguard","private_key":"client","peer_public_key":"server"});
+        let id = wireguard_id(&row);
+        let active = ProbeLease::reserve(id).unwrap().unwrap();
+        row["server"] = json!("another.test");
+        assert!(ProbeLease::reserve(wireguard_id(&row)).is_err());
+        row["peer_public_key"] = json!("other");
+        assert!(ProbeLease::reserve(wireguard_id(&row)).is_ok());
+        drop(active);
+        assert!(ProbeLease::reserve(id).is_ok());
+        assert!(ProbeLease::reserve(None).unwrap().is_none());
+    }
     #[test]
     fn automatic_dns_retry_is_limited_to_public_names_and_one_lookup_error() {
         let mut s = Selection {
