@@ -4,9 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
 const images = new Map([
-  ['docs/overview.png', 'fb244226eb2e529c3f33cbf8c87d01578a12a0f2c8cdbccf43c98aeffbcada90'],
-  ['desktop/src-tauri/icons/icon.png', 'c13ffb7361116771187743a1729366b5f4083eef10a7f187b5c6027b2bf2d3f9'],
-  ['desktop/src-tauri/icons/icon.ico', '4f47e3ac12744513a507a98c8f37fe69be17ff1f8df650dc635bf36c52fa34d7'],
+  ['docs/overview.png', 'f7f138102e37d0e159ff8387a7e114341dd808a12abf71ecc038950a2d3d7cfc'],
+  ['desktop/src-tauri/icons/icon.png', '32518f8529ad1ce992f049ab5642f43bf516033c828a27a9a76db70eb6ad914e'],
+  ['desktop/src-tauri/icons/small.png', 'fcb92efa4ae70421347c78ea4c61e5adab79fc7433e1d3992b615c902dba0383'],
+  ['desktop/src-tauri/icons/icon.ico', 'd42daebf5f873f09936459ae2a7ea4505496007c80c3cb64dd06162769d0818c'],
 ])
 const patterns = [
   ['home directory', /(?:[a-z]:[\\/]+Users[\\/]+|\/(?:Users|home)\/)[^\\/\s"'\x60$]+[\\/]/i],

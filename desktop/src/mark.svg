@@ -1,6 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="1" y="1" width="62" height="62" rx="15" fill="#10181e"/>
-  <path fill="#38E0C1" d="M7 28 56 7 28 33 17 31Z"/>
-  <path fill="#1D968E" d="m28 33 28-26-26 35-5 9Z"/>
-  <path fill="#62F6D7" d="M56 7 43 56 30 39Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="WirePilot">
+  <title>WirePilot</title>
+  <g fill="#2DEFD7">
+    <path fill="none" stroke="#2DEFD7" stroke-linecap="round" stroke-linejoin="round" stroke-width="7.6" d="M80 99.5 68 90.75 71.5 68 104.2 72.3A8.45 8.45 0 0 0 108.74 56.34L72 40V23C72 15.27 66.63 9 60 9S48 15.27 48 23V40L11.26 56.34A8.45 8.45 0 0 0 15.8 72.3L48.5 68 52 90.75 40.75 98.95C36.38 102.13 39.05 108.98 44.37 108.38L58.7 106.78C60.98 114.12 66.98 119 74.4 119C84.25 119 85.75 110.6 95.75 110.6H97"/>
+    <path fill="none" stroke="#2DEFD7" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" d="M115.5 104V100.8L100.5 96.3"/>
+    <path d="M94 107.6Q94 105.6 96 105.6H101V104Q101 102.5 102.5 102.5H120Q122 102.5 122 104.5V116.7Q122 118.7 120 118.7H102.5Q101 118.7 101 117.2V115.6H96Q94 115.6 94 113.6Z M109 107H111.4V114.2H109Z M113.3 107H115.7V114.2H113.3Z M117.6 107H120V114.2H117.6Z" fill-rule="evenodd"/>
+  </g>
 </svg>

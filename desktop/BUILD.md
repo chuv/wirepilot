@@ -11,7 +11,9 @@ npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
 npm --prefix desktop run build
 ```
 
-Open `desktop/dist-preview/WirePilot.html` to try the demo. It has no access to system settings. The full application requires the manager, the transport engine, and the components for your operating system.
+Open `desktop/dist-preview/WirePilot.html` to try the offline test fixture. It has no access to system settings. The full application requires the manager, the transport engine, and the components for your operating system.
+
+The interface uses [mark.svg](src/mark.svg) directly. After changing it, run `node desktop/tools/icons.mjs` with Edge installed, or set `WIREPILOT_BROWSER=chrome`. Review the generated small and full-size PNGs and the multi-size Windows ICO before updating the approved hashes in [check-public.mjs](../tools/check-public.mjs).
 
 ## Transport engine for both platforms
 

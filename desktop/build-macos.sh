@@ -39,10 +39,15 @@ plutil -create xml1 "$plist"
 # Reuse the artwork from the Tauri bundle for Finder and the Dock.
 icons="$build/WirePilot.iconset"
 mkdir "$icons"
+render_icon() {
+    local source=desktop/src-tauri/icons/icon.png
+    if [[ $1 -le 32 ]]; then source=desktop/src-tauri/icons/small.png; fi
+    sips -z "$1" "$1" "$source" --out "$icons/$2.png" >/dev/null
+}
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" desktop/src-tauri/icons/icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
+    render_icon "$size" "icon_${size}x${size}"
     if [[ $size -le 256 ]]; then
-        sips -z "$((size*2))" "$((size*2))" desktop/src-tauri/icons/icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+        render_icon "$((size*2))" "icon_${size}x${size}@2x"
     fi
 done
 iconutil -c icns -o "$app/Contents/Resources/WirePilot.icns" "$icons"

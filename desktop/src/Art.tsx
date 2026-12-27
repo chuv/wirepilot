@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { AppWindow, Server } from 'lucide-react'
 import world from 'world-atlas/land-110m.json'
+import mark from './mark.svg?inline'
 import { countries, type Country } from './model'
 
 // Decode land outlines once. No map tiles, IP geolocation or remote requests.
@@ -132,13 +133,7 @@ export function NetworkMap({ active }: { active: boolean }) {
 }
 
 export function Wordmark() {
-  return (
-    <svg viewBox="0 0 52 50" fill="none" aria-hidden className="brand-icon">
-      <path d="M1 22 50 1 22 27 11 25Z" fill="#38E0C1" />
-      <path d="M22 27 50 1 24 36 19 45Z" fill="#179F97" />
-      <path d="M50 1 37 50 24 33Z" fill="#62F6D7" />
-    </svg>
-  )
+  return <img className="brand-icon" src={mark} alt="" draggable={false} />
 }
 
 export function CiscoMark() {
