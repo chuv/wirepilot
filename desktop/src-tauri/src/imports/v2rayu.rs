@@ -3,7 +3,7 @@
 use super::{MAX_DOCUMENT, Payload, Result, Source, download, formats, installed, labels, share};
 use crate::local::decode_plist as decode;
 use plist::{Dictionary, Value};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 const PREFS: &str = "Library/Preferences/net.yanue.V2rayU.plist";
 const MAX_FILE: u64 = 16 * 1024 * 1024;
