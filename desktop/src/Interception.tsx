@@ -9,7 +9,7 @@ const proxied = (r: Rule) => r.enabled && r.target === 'proxy'
 function hint(p: Pilot) {
   if (p.mac && p.bridge === 'fault')
     return 'Перехват через ProxyBridge не подтверждён. Возможен прямой выход. Останови перехват.'
-  if (p.routeFault) return 'Останови перехват, проверь рабочий VPN и включи перехват заново.'
+  if (p.routeFault) return 'Останови перехват, проверь рабочий VPN и примени правила заново.'
   if (p.bridge === 'fault')
     return p.canRecover
       ? 'Состояние защиты неизвестно. Восстановление повторит запуск на текущем сервере без перехода на резерв.'
@@ -21,25 +21,27 @@ function hint(p: Pilot) {
       ? 'Правила действуют. Передача приостановлена до ручной проверки HTTPS или смены сервера на обзоре.'
       : 'Для запуска перехвата проверь маршрут или смени сервер на обзоре.'
   if (p.mac && p.bridge === 'active')
-    return 'ProxyBridge · TCP по IPv4. При сбое возможен прямой выход. Для изменения правил останови перехват.'
+    return 'ProxyBridge · TCP по IPv4. При сбое возможен прямой выход. При изменении правил ProxyBridge перезапустится.'
   if (p.bridge === 'active')
     return 'Правила обновляются сразу для новых соединений. Чтобы сменить путь для уже открытых соединений, перезапусти приложение.'
   if (p.mac && !p.config.rules.some(proxied))
     return 'Добавь приложение для перехвата TCP по IPv4 через ProxyBridge.'
+  if (!p.config.rules.some(proxied))
+    return 'Включи правило «Через прокси», и WirePilot применит его автоматически.'
   if (!p.interceptionEnabled)
-    return 'Приложения используют маршруты системы. Включи перехват для применения правил.'
+    return 'Проверь и разреши применение правил. Пока приложения используют маршруты системы.'
   if (!p.canIntercept)
     return 'Для перехвата запусти WirePilot от имени администратора. Локальный прокси доступен без повышения прав.'
-  if (p.env.conflict)
+  if (p.conflict)
     return 'При запуске обнаружен ProxyBridge или другой перехватчик. Проверь подключения и закрой его перед повторной попыткой.'
-  if (!p.config.rules.some(proxied)) return 'Добавь приложение и включи для него правило «Через прокси».'
   if (p.allPaused) return 'Все провайдеры в очереди на паузе.'
   if (p.needsSource || !p.current) return 'Выбери провайдера с доступным сервером.'
+  if (p.heldForVpn) return 'Жду рабочий VPN. Можно применить правила без него.'
   if (!p.online) return 'Правила начнут действовать после успешной проверки HTTPS.'
-  return 'Нажми «Применить правила», чтобы повторить запуск.'
+  return 'Правила ещё не применены.'
 }
 
-export function Interception({ p, confirm, stop }: { p: Pilot; confirm: () => void; stop: () => void }) {
+export function Interception({ p, confirm }: { p: Pilot; confirm: () => void }) {
   const active = p.bridge === 'active'
   const fault = p.bridge === 'fault'
   const Icon = fault ? ShieldAlert : active ? ShieldCheck : ShieldOff
@@ -50,13 +52,17 @@ export function Interception({ p, confirm, stop }: { p: Pilot; confirm: () => vo
         ? 'Перехват не подтверждён'
         : active
           ? 'Перехват активен'
-          : p.interceptionEnabled
-            ? 'Перехват ожидает запуска'
-            : 'Перехват выключен'
+          : !p.config.rules.some(proxied)
+            ? 'Перехват не требуется'
+            : p.interceptionEnabled
+              ? 'Перехват ожидает запуска'
+              : 'Перехват выключен'
   const warning =
     fault ||
     p.bridgeProblem ||
-    (p.interceptionEnabled && (p.suspended || (!active && (!p.canIntercept || p.env.conflict))))
+    (p.config.rules.some(proxied) &&
+      p.interceptionEnabled &&
+      (p.suspended || (!active && (!p.canIntercept || p.conflict))))
   return (
     <div className={'intercept' + (active ? ' active' : '')}>
       <Icon size={20} className={warning ? 'warn' : active ? 'on' : ''} />
@@ -64,13 +70,9 @@ export function Interception({ p, confirm, stop }: { p: Pilot; confirm: () => vo
         <b>{label}</b>
         <small className={warning ? 'warn' : ''}>{hint(p)}</small>
       </div>
-      {(active || p.canApply) && (
-        <button
-          className={active ? 'secondary' : 'primary'}
-          disabled={!!p.busy || p.ciscoBusy}
-          onClick={active ? stop : confirm}
-        >
-          {active ? 'Остановить перехват' : p.interceptionEnabled ? 'Применить правила' : 'Включить перехват'}
+      {p.canApply && (!p.interceptionEnabled || !!p.bridgeProblem || p.conflict || p.heldForVpn) && (
+        <button className="primary" onClick={confirm}>
+          {p.interceptionEnabled ? 'Применить правила' : 'Разрешить правила'}
         </button>
       )}
     </div>
@@ -85,7 +87,7 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
     close()
   }
   return (
-    <Modal title="Включить перехват?" close={close}>
+    <Modal title="Применить правила?" close={close}>
       <p className="explain">
         {p.mac
           ? 'WirePilot запустит ProxyBridge 4.3.0 без окна и передаст правила на время сессии. Для новых TCP-соединений по IPv4 будет'
@@ -127,10 +129,8 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
         </p>
       )}
       <p className="explain">
-        {p.mac
-          ? 'При включённом автоподключении перехват запустится вместе с WirePilot.'
-          : 'Перехват будет включаться при запуске WirePilot.'}{' '}
-        После остановки перехвата программы снова смогут подключаться напрямую.
+        Перехват запускается после проверки сервера и останавливается, когда выключено последнее правило
+        «Через прокси». После остановки перехвата программы снова смогут подключаться напрямую.
       </p>
       {enabled.some((r) => r.match === 'contains') && (
         <p className="explain warn">
@@ -138,7 +138,7 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
           заново.
         </p>
       )}
-      {p.env.conflict && (
+      {p.conflict && (
         <p className="explain warn">
           Перед включением закрой другой перехватчик, только если это не прервёт нужные соединения.
         </p>

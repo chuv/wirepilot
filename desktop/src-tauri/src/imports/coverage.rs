@@ -29,6 +29,7 @@ fn shares() -> Vec<(&'static str, String)> {
         ("VLESS + REALITY",URL.replace("vless://","svless://").replace(":443?", "?").replace("type=tcp","net=grpc&service_name=test&packet_encoding=xudp")),
         ("VLESS + TLS",format!("vless://{id}@192.0.2.3:443?security=tls&sni=example.test&type=ws&host=example.test&path=%2Fws%3Fed%3D2048#NL")),
         ("VLESS + TLS",format!("vless://{id}@192.0.2.3:443?security=tls&sni=example.test&type=httpupgrade&host=example.test&path=%2Fws#NL")),
+        ("VLESS + XHTTP",format!("vless://{id}@192.0.2.3:443?security=tls&sni=example.test&type=xhttp&mode=auto&host=cdn.example.test&path=%2Fecho%2Fxhttp#NL")),
         ("Trojan","trojan://synthetic%40value@192.0.2.4:443?sni=example.test&type=grpc&serviceName=svc#DE".into()),
         ("Trojan","strojan://synthetic@node.example.test?net=ws&path=socket%3Fa%3D1%26ed%3D2048%26b%3D2".into()),
         ("VMess",format!("vmess://{vmess}")),
@@ -43,6 +44,125 @@ fn shares() -> Vec<(&'static str, String)> {
         ("TUIC",format!("tuic://{id}:synthetic@192.0.2.5:443?sni=example.test&congestion_control=bbr&udp_relay_mode=native&alpn=h3")),
         ("TUIC",format!("tuic://{id}:synthetic@192.0.2.5?sni=example.test&congestionControl=bbr&udpRelayMode=native")),
     ]
+}
+
+fn outline() -> Value {
+    json!({"method":"aes-128-gcm","password":"synthetic:one+two",
+        "server":"192.0.2.2","server_port":9443})
+}
+
+#[test]
+fn outline_json_is_an_exact_untyped_shadowsocks_record() {
+    let input = outline();
+    let p = formats::document(&input.to_string()).unwrap();
+    assert_eq!(p.nodes.len(), 1);
+    let out = &render(&p.nodes[0])["outbounds"][0];
+    assert_eq!(out["type"], "shadowsocks");
+    for (name, value) in input.as_object().unwrap() {
+        assert_eq!(&out[name], value);
+    }
+    for (name, value) in [
+        ("plugin", json!("unknown")),
+        ("method", json!("none")),
+        ("password", json!("")),
+        ("server_port", json!(0)),
+        ("server", json!("127.0.0.1")),
+    ] {
+        let mut bad = input.clone();
+        bad[name] = value;
+        assert!(formats::document(&bad.to_string()).is_err());
+    }
+}
+
+#[test]
+fn flat_xray_array_and_share_links_keep_xhttp_options_and_reject_overrides() {
+    let id = Uuid::from_u128(123).to_string();
+    let url = format!(
+        "vless://{id}@192.0.2.1:443?type=xhttp&security=tls&host=cdn.example.test&path=%2Fdemo"
+    );
+    let row = json!({"protocol":"vless","settings":{"address":"192.0.2.1","port":443,"id":id},
+        "streamSettings":{"network":"xhttp","security":"tls","xhttpSettings":{
+            "host":"cdn.example.test","path":"/demo"}}});
+    let array = json!([{"remarks":"First","outbounds":[row]},xray()]);
+    let p = formats::document(&array.to_string()).unwrap();
+    assert_eq!(p.nodes.len(), 2);
+    assert_eq!(p.tags[0], "First");
+    let actual = render(&p.nodes[0]);
+    let transport = &actual["outbounds"][0]["transport"];
+    assert_eq!(
+        *transport,
+        json!({"type":"xhttp","mode":"auto","path":"/demo","host":"cdn.example.test"})
+    );
+    assert_eq!(actual, render(&share::node(&url).unwrap().0));
+    for mode in ["auto", "stream-up", "stream-one", "packet-up"] {
+        let node = share::node(&format!("{url}&mode={mode}")).unwrap().0;
+        assert_eq!(render(&node)["outbounds"][0]["transport"]["mode"], mode);
+    }
+    for option in [
+        "mode=bad",
+        "mode=auto&mode=packet-up",
+        "extra=unexpected",
+        "flow=xtls-rprx-vision",
+    ] {
+        assert!(share::node(&format!("{url}&{option}")).is_err());
+    }
+    for change in [
+        json!({"xhttpSettings":{"downloadSettings":{"address":"another.test"}}}),
+        json!({"tlsSettings":{"certificates":[{"usage":"verify","certificateFile":"root.pem"}]}}),
+        json!({"tlsSettings":{"certificates":[{"usage":"verify","certificate":["not PEM"]}]}}),
+        json!({"tlsSettings":{"allowInsecure":true}}),
+    ] {
+        let mut bad = row.clone();
+        bad["streamSettings"]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        assert!(formats::document(&bad.to_string()).is_err());
+    }
+}
+
+#[test]
+fn uri_lists_merge_only_identical_nodes_and_preserve_aliases_in_original() {
+    let renamed = URL.replace("#test", "#different");
+    let other = URL.replace("sid=00", "sid=01");
+    let body = format!(
+        "#profile-update-interval: 6\n#hide-url: 1\n{URL}\n{renamed}\n{other}\nunknown://test"
+    );
+    for raw in [body.clone(), URL_SAFE_NO_PAD.encode(&body)] {
+        let mut payload = formats::document(&raw).unwrap();
+        assert_eq!(payload.tags, ["test", "test"]);
+        assert_eq!(payload.nodes.len(), 2);
+        assert_eq!(payload.raw.as_deref(), Some(raw.as_str()));
+        assert_eq!(payload.metadata.skipped, Some(2));
+        assert_eq!(payload.metadata.hide_url, Some(true));
+        assert_eq!(payload.metadata.interval_hours, Some(6));
+        let mut headers = Metadata::default();
+        headers.header("Profile-Update-Interval: 12");
+        headers.header("Hide-URL: true");
+        payload.metadata.apply_headers(headers);
+        assert_eq!(payload.metadata.interval_hours, Some(12));
+        assert_eq!(payload.metadata.hide_url, Some(true));
+    }
+}
+
+#[test]
+fn provider_notices_landing_pages_and_remote_includes_cannot_replace_cached_nodes() {
+    let mut previous = Payload::parse("https://example.test/record").unwrap();
+    previous.nodes.push(share::node(URL).unwrap().0);
+    let notice = URL.replace("4000-8000-000000000001", "0000-0000-000000000000");
+    let nested = "proxy-providers:\n  main: { type: http, url: https://example.test/unrequested }";
+    for (body, reason) in [
+        (notice.clone(), "provider_notice"),
+        (STANDARD.encode(notice), "provider_notice"),
+        (format!("<html>\n{URL}\n</html>"), UNSUPPORTED),
+        (nested.into(), "external_providers"),
+    ] {
+        assert_eq!(previous.replaced(&body).err(), Some(reason));
+        assert_eq!(previous.nodes.len(), 1);
+    }
+    let mixed = formats::document(&format!("{nested}\n{YAML}")).unwrap();
+    assert_eq!(mixed.nodes.len(), 3);
+    assert_eq!(mixed.metadata.skipped, Some(2));
 }
 
 fn render(node: &Value) -> Value {
@@ -190,6 +310,7 @@ fn local_edit_creates_a_new_record_with_same_origin_and_refresh_link() {
     payload.kind = "subscription".into();
     payload.link = Some("https://example.test/record".into());
     payload.origin = Some("a".repeat(64));
+    payload.metadata.refreshed_at = Some(1730000000);
     let old = vault::write(&dir, &payload).unwrap();
     assert_eq!(old.metadata.skipped, Some(1));
     assert_eq!(old.metadata.title.as_deref(), Some("Unit VPN"));
@@ -204,6 +325,7 @@ fn local_edit_creates_a_new_record_with_same_origin_and_refresh_link() {
     assert_eq!(updated.origin, old.origin);
     assert_eq!(updated.kind, "subscription");
     assert_eq!(updated.metadata.total, Some(1000));
+    assert_eq!(updated.metadata.refreshed_at, Some(1730000000));
     assert_eq!(updated.metadata.skipped, None);
     assert_eq!(vault::read(&dir, &updated.id).unwrap().link, payload.link);
     assert_eq!(catalog(&dir, &updated.id).unwrap()[0].protocol, "Hysteria2");
@@ -349,6 +471,7 @@ fn pinned_sing_box_schema_check() {
         include_str!("../../../core/windows-amd64.sha256").trim()
     );
     let mut rows = formats::document(YAML).unwrap().nodes;
+    rows.extend(formats::document(&outline().to_string()).unwrap().nodes);
     rows.extend(formats::document(&xray().to_string()).unwrap().nodes);
     rows.extend(
         formats::document(&compat::converted().to_string())

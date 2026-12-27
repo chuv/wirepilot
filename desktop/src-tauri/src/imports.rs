@@ -18,6 +18,8 @@ mod formats;
 #[cfg(any(windows, target_os = "macos"))]
 mod hiddify;
 #[cfg(any(windows, target_os = "macos"))]
+mod input;
+#[cfg(any(windows, target_os = "macos"))]
 mod installed;
 #[cfg(any(windows, target_os = "macos"))]
 mod labels;
@@ -56,6 +58,12 @@ struct Metadata {
     expire: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval_hours: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_url: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refreshed_at: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -142,10 +150,6 @@ pub fn match_node(_: &Path, _: &str, _: usize, _: &str) -> Result<Option<usize>>
     Err("vault_failed")
 }
 
-#[cfg(not(target_os = "macos"))]
-pub type Discovery = Vec<Source>;
-
-#[cfg(target_os = "macos")]
 #[derive(Serialize)]
 pub struct Discovery {
     sources: Vec<Source>,
@@ -153,16 +157,42 @@ pub struct Discovery {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub fn discover(dir: &Path, legacy: Vec<String>) -> Result<Discovery> {
-    let scan = installed::read()?;
+pub fn discover(dir: &Path, legacy: Vec<String>, folder: bool) -> Result<Option<Discovery>> {
+    let path = if folder {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Папка Hiddify, v2rayN или Clash Verge Rev")
+            .pick_folder()
+        else {
+            return Ok(None);
+        };
+        Some(path)
+    } else {
+        None
+    };
+    scan_sources(dir, legacy, path).map(Some)
+}
+
+// Keep only the directory chosen in the native dialog for revalidation.
+// Never accept a path from the webview or persist it in a provider record.
+#[cfg(any(windows, target_os = "macos"))]
+static FOLDER: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg(any(windows, target_os = "macos"))]
+fn scan_sources(
+    dir: &Path,
+    legacy: Vec<String>,
+    path: Option<std::path::PathBuf>,
+) -> Result<Discovery> {
+    let scan = match &path {
+        Some(path) => installed::folder(path)?,
+        None => installed::read()?,
+    };
     let sources = match_legacy(dir, legacy, scan.rows)?;
-    #[cfg(target_os = "macos")]
-    return Ok(Discovery {
+    *FOLDER.lock().map_err(|_| installed::FAILED)? = path;
+    Ok(Discovery {
         sources,
         warnings: scan.warnings,
-    });
-    #[cfg(windows)]
-    Ok(sources)
+    })
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -209,42 +239,41 @@ fn match_legacy(
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub fn save(dir: &Path, link: Option<String>, source: Option<String>) -> Result<Stored> {
-    let payload = match (link, source) {
-        (Some(text), None) => Payload::input(&text)?,
-        (None, Some(id)) => installed::read()?
-            .rows
+pub fn save(dir: &Path, source: String) -> Result<Stored> {
+    let payload = if source.starts_with("preview:") {
+        input::take(&source)?
+    } else {
+        let path = FOLDER.lock().map_err(|_| installed::FAILED)?.clone();
+        let scan = match path {
+            Some(path) => installed::folder(&path)?,
+            None => installed::read()?,
+        };
+        scan.rows
             .into_iter()
-            .find(|(source, _)| source.descriptor.id == id)
+            .find(|(s, _)| s.descriptor.id == source)
             .map(|(_, payload)| payload)
-            .ok_or("source_missing")?,
-        _ => return Err(INVALID),
+            .ok_or("source_missing")?
     };
     vault::write(dir, &payload.resolve()?)
 }
 
-// Do not return clipboard contents or expose a general clipboard-read API.
 #[cfg(any(windows, target_os = "macos"))]
-pub fn from_clipboard(dir: Option<&Path>) -> Result<Stored> {
-    let payload = Payload::input(&clipboard::one_link()?)?;
-    match dir {
-        Some(dir) => vault::write(dir, &payload.resolve()?),
-        None => Ok(payload.describe(String::new())),
-    }
+pub use input::{discard, inspect};
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn inspect(_: Option<String>, _: Option<String>) -> Result<Stored> {
+    Err("unsupported_platform")
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn discard(_: &str) {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn discover(_: &Path, _: Vec<String>, _: bool) -> Result<Option<Discovery>> {
+    Ok(None)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn from_clipboard(_: Option<&Path>) -> Result<Stored> {
-    Err("clipboard_unavailable")
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn discover(_: &Path, _: Vec<String>) -> Result<Vec<Source>> {
-    Ok(Vec::new())
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn save(_: &Path, _: Option<String>, _: Option<String>) -> Result<Stored> {
+pub fn save(_: &Path, _: String) -> Result<Stored> {
     Err("vault_failed")
 }
 
@@ -345,26 +374,6 @@ impl Payload {
         }
     }
 
-    // Parsing is offline. Only save, clipboard import and explicit refresh
-    // are allowed to load a single top-level HTTPS subscription.
-    fn input(text: &str) -> Result<Self> {
-        if text.len() > MAX_DOCUMENT {
-            return Err(INVALID);
-        }
-        let Some(value) = formats::trim(text).strip_prefix("v2raytun://import/") else {
-            return Self::parse(text);
-        };
-        // Decode the outer link only. A plain nested URL must keep its exact
-        // query and escapes, including any encoded subscription credential.
-        if value.contains("://") {
-            return Self::parse(value);
-        }
-        let decoded = percent_encoding::percent_decode_str(value)
-            .decode_utf8()
-            .map_err(|_| INVALID)?;
-        Self::parse(&decoded)
-    }
-
     fn parse(text: &str) -> Result<Self> {
         if text.len() > MAX_DOCUMENT || text.contains('\0') {
             return Err(INVALID);
@@ -379,6 +388,10 @@ impl Payload {
             return Ok(Self {
                 kind: "subscription".into(),
                 link: Some(trimmed.into()),
+                metadata: Metadata {
+                    title: labels::title(&link_label(trimmed)),
+                    ..Metadata::default()
+                },
                 ..Self::default()
             });
         }
@@ -404,6 +417,12 @@ impl Payload {
         let (body, headers) = download::fetch(self.link.as_deref().ok_or("source_missing")?)?;
         let mut payload = self.replaced(&body)?;
         payload.metadata.apply_headers(headers);
+        payload.metadata.title = payload
+            .metadata
+            .title
+            .or_else(|| self.metadata.title.clone());
+        payload.metadata.refreshed_at =
+            u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).ok();
         Ok(payload)
     }
 
@@ -422,56 +441,17 @@ impl Payload {
         }
         Ok(updated)
     }
-
-    // Before the editor existed we only persisted projected nodes. Recover
-    // local Hiddify data by stable origin, with no writes or network lookup.
-    #[cfg(windows)]
-    fn with_legacy_source(mut self) -> Self {
-        if self.raw.is_none()
-            && self.origin.is_some()
-            && let Ok(rows) = hiddify::read()
-            && let Some((_, source)) = rows
-                .into_iter()
-                .find(|(_, p)| self.origin == p.origin && self.link == p.link)
-        {
-            self.metadata.fill_from(source.metadata);
-            if source.nodes == self.nodes
-                || (!self.nodes.is_empty()
-                    && source
-                        .nodes
-                        .iter()
-                        .filter(|n| n["type"] == "vless")
-                        .eq(self.nodes.iter()))
-            {
-                self.raw = source.raw;
-            }
-        }
-        self
-    }
-
-    #[cfg(target_os = "macos")]
-    fn with_legacy_source(self) -> Self {
-        self
-    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 pub fn metadata(dir: &Path, id: &str) -> Result<Stored> {
     let payload = vault::read(dir, id)?;
-    #[cfg(windows)]
-    let mut payload = payload;
-    #[cfg(windows)]
-    if payload.raw.is_none()
-        && let Some(local) = hiddify::metadata(&payload)
-    {
-        payload.metadata.fill_from(local);
-    }
     Ok(payload.describe(id.into()))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 pub fn config_text(dir: &Path, id: &str) -> Result<String> {
-    let payload = vault::read(dir, id)?.with_legacy_source();
+    let payload = vault::read(dir, id)?;
     if let Some(raw) = payload.raw {
         // Keep the original encrypted body, but let users edit the text
         // inside a Base64 subscription rather than a wall of encoded bytes.
@@ -487,7 +467,7 @@ pub fn config_text(dir: &Path, id: &str) -> Result<String> {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub fn edit_config(dir: &Path, id: &str, text: &str) -> Result<Stored> {
-    let old = vault::read(dir, id)?.with_legacy_source();
+    let old = vault::read(dir, id)?;
     let mut payload = old.replaced(text)?;
     payload.metadata.fill_from(old.metadata);
     vault::write(dir, &payload)
@@ -496,10 +476,7 @@ pub fn edit_config(dir: &Path, id: &str, text: &str) -> Result<Stored> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn refresh(dir: &Path, id: &str) -> Result<Stored> {
     let old = vault::read(dir, id)?;
-    let mut payload = old.fetched()?;
-    // A provider may omit usage headers in a subsequent response. Avoid
-    // presenting stale counters with a newly downloaded configuration.
-    payload.metadata.title = payload.metadata.title.or(old.metadata.title);
+    let payload = old.fetched()?;
     vault::write(dir, &payload)
 }
 

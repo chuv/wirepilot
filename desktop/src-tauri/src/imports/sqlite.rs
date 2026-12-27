@@ -1,6 +1,11 @@
-//! Read Hiddify with system SQLite, never install an additional library.
-use super::{MAX_LINK, Metadata, Result, hiddify::FAILED};
+//! Read installed clients with system SQLite, without creating any files.
+use super::{
+    MAX_LINK, Metadata, Result,
+    installed::{FAILED, open_file},
+};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::io::Read;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
@@ -36,6 +41,8 @@ unsafe extern "system" {
     ) -> c_int;
     fn sqlite3_finalize(stmt: Handle) -> c_int;
     fn sqlite3_step(stmt: Handle) -> c_int;
+    fn sqlite3_column_count(stmt: Handle) -> c_int;
+    fn sqlite3_column_name(stmt: Handle, col: c_int) -> *const c_char;
     fn sqlite3_column_text(stmt: Handle, col: c_int) -> *const u8;
     fn sqlite3_column_bytes(stmt: Handle, col: c_int) -> c_int;
 }
@@ -45,7 +52,7 @@ unsafe extern "system" fn stop_query(_: Handle) -> c_int {
     1
 }
 
-struct Database(Handle);
+pub(super) struct Database(Handle);
 struct Statement(Handle);
 
 impl Drop for Database {
@@ -60,12 +67,35 @@ impl Drop for Statement {
     }
 }
 
+fn read_mode(path: &Path) -> Result<&'static str> {
+    let mut db = open_file(path)?.ok_or(FAILED)?;
+    let mut header = [0; 20];
+    db.read_exact(&mut header).map_err(|_| FAILED)?;
+    let sidecar = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        open_file(Path::new(&name))
+    };
+    // Include committed WAL data through SQLite's locking protocol. Reject a
+    // detached WAL instead of silently importing the older main database.
+    let wal = sidecar("-wal")?;
+    let shm = sidecar("-shm")?;
+    sidecar("-journal")?;
+    if wal.is_some() != shm.is_some() {
+        return Err(FAILED);
+    }
+    if header[18..] == [2, 2] && wal.is_none() && shm.is_none() {
+        // A closed WAL database with no sidecars. A normal open here would
+        // create -wal and -shm even with SQLITE_OPEN_READONLY.
+        return Ok("mode=ro&immutable=1");
+    }
+    Ok("mode=ro&readonly_shm=1")
+}
+
 fn open(path: &Path, flags: c_int) -> Result<Database> {
     let mut uri = url::Url::from_file_path(path).map_err(|_| FAILED)?;
     if flags == READONLY {
-        // Do not create a database, journal or shared-memory file. This
-        // snapshot can lack recent changes still in the application's WAL.
-        uri.set_query(Some("mode=ro&immutable=1"));
+        uri.set_query(Some(read_mode(path)?));
     }
     let path = CString::new(uri.as_str()).map_err(|_| FAILED)?;
     let mut db = Database(null_mut());
@@ -75,9 +105,74 @@ fn open(path: &Path, flags: c_int) -> Result<Database> {
             return Err(FAILED);
         }
         sqlite3_limit(db.0, 0, 1024 * 1024); // SQLITE_LIMIT_LENGTH
-        sqlite3_progress_handler(db.0, 100_000, stop_query, null_mut());
+        sqlite3_limit(db.0, 2, 128); // SQLITE_LIMIT_COLUMN
+        sqlite3_progress_handler(db.0, 250_000, stop_query, null_mut());
+    }
+    if flags == READONLY {
+        // Keep related subscriptions and profiles in a single snapshot.
+        for sql in [c"PRAGMA trusted_schema = OFF", c"BEGIN"] {
+            let stmt = prepare(&db, sql)?;
+            if unsafe { sqlite3_step(stmt.0) } != DONE {
+                return Err(FAILED);
+            }
+        }
     }
     Ok(db)
+}
+
+// v2rayN migrations add optional fields. Resolve them by name, never by
+// position, and fail closed on invalid or oversized connection options.
+pub(super) struct Row(BTreeMap<String, String>);
+
+impl Row {
+    pub fn get(&self, key: &str) -> &str {
+        self.0.get(key).map(String::as_str).unwrap_or_default()
+    }
+}
+
+impl Database {
+    pub(super) fn read(path: &Path) -> Result<Self> {
+        open(path, READONLY)
+    }
+
+    pub(super) fn rows(&self, sql: &'static CStr, mut visit: impl FnMut(&Row)) -> Result<()> {
+        let stmt = prepare(self, sql)?;
+        let mut budget = super::installed::MAX_CACHE;
+        let mut names = Vec::new();
+        // Column names belong to the statement. Copy before stepping.
+        for i in 0..unsafe { sqlite3_column_count(stmt.0) } {
+            let name = unsafe { sqlite3_column_name(stmt.0, i) };
+            if name.is_null() {
+                return Err(FAILED);
+            }
+            let name = unsafe { CStr::from_ptr(name) }
+                .to_str()
+                .map_err(|_| FAILED)?;
+            if name.len() > 128 {
+                return Err(FAILED);
+            }
+            names.push(name.to_owned());
+        }
+        loop {
+            match unsafe { sqlite3_step(stmt.0) } {
+                ROW => {
+                    let mut row = BTreeMap::new();
+                    for (i, name) in names.iter().enumerate() {
+                        let col = i as c_int;
+                        if let Some(text) = column(&stmt, col, MAX_LINK) {
+                            budget = budget.checked_sub(text.len() as u64).ok_or(FAILED)?;
+                            row.insert(name.clone(), text);
+                        } else if unsafe { sqlite3_column_bytes(stmt.0, col) } != 0 {
+                            return Err(FAILED);
+                        }
+                    }
+                    visit(&Row(row));
+                }
+                DONE => return Ok(()),
+                _ => return Err(FAILED),
+            }
+        }
+    }
 }
 
 fn prepare(db: &Database, sql: &CStr) -> Result<Statement> {
@@ -115,9 +210,10 @@ pub(super) struct Entry {
     pub metadata: Metadata,
 }
 pub(super) fn profiles(path: &Path) -> Result<Vec<Entry>> {
-    let db = open(path, READONLY)?;
+    let db = Database::read(path)?;
     // Keep the projection order stable on older schema variants.
     let stmt = [
+        c"SELECT id, CASE WHEN type = 'remote' THEN url END, active, name, upload, download, total, expire, update_interval FROM profile_entries WHERE type IN ('remote','local') LIMIT 128",
         c"SELECT id, url, active, name, upload, download, total, expire FROM profile_entries LIMIT 128",
         c"SELECT id, url, active, name, NULL,NULL,NULL,NULL FROM profile_entries LIMIT 128",
         c"SELECT id, url, active, NULL,NULL,NULL,NULL,NULL FROM profile_entries LIMIT 128",
@@ -133,6 +229,14 @@ pub(super) fn profiles(path: &Path) -> Result<Vec<Entry>> {
             ROW => {
                 if let Some(id) = column(&stmt, 0, 128) {
                     let mut metadata = Metadata::default();
+                    if unsafe { sqlite3_column_count(stmt.0) } == 9
+                        && let Some(seconds) =
+                            column(&stmt, 8, 12).and_then(|n| n.parse::<u32>().ok())
+                        && seconds > 0
+                        && seconds.is_multiple_of(3600)
+                    {
+                        metadata.interval_hours = u16::try_from(seconds / 3600).ok();
+                    }
                     for (i, key) in ["upload", "download", "total", "expire"]
                         .into_iter()
                         .enumerate()
@@ -191,4 +295,20 @@ pub(super) fn with_usage(path: &Path) {
         let stmt=prepare(&db,sql).unwrap();
         assert_eq!(unsafe{sqlite3_step(stmt.0)},DONE);
     }
+}
+
+#[cfg(test)]
+pub(super) fn write_fixture(path: &Path, statements: &[&CStr]) -> Database {
+    let db = open(path, 2 | 4).unwrap();
+    for sql in statements {
+        let stmt = prepare(&db, sql).unwrap();
+        loop {
+            match unsafe { sqlite3_step(stmt.0) } {
+                ROW => continue,
+                DONE => break,
+                code => panic!("SQLite fixture failed with code {code}"),
+            }
+        }
+    }
+    db
 }

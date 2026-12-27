@@ -181,8 +181,12 @@ async fn connections() -> Result<Vec<system::Connection>> {
 }
 
 #[tauri::command]
-async fn discover_sources(app: AppHandle, legacy: Vec<String>) -> Result<imports::Discovery> {
-    blocking(move || imports::discover(&source_dir(&app)?, legacy)).await
+async fn discover_sources(
+    app: AppHandle,
+    legacy: Vec<String>,
+    folder: bool,
+) -> Result<Option<imports::Discovery>> {
+    blocking(move || imports::discover(&source_dir(&app)?, legacy, folder)).await
 }
 
 #[tauri::command]
@@ -281,14 +285,10 @@ fn source_dir(app: &AppHandle) -> Result<std::path::PathBuf> {
 }
 
 #[tauri::command]
-async fn save_source(
-    app: AppHandle,
-    link: Option<String>,
-    source: Option<String>,
-) -> Result<imports::Stored> {
+async fn save_source(app: AppHandle, source: String) -> Result<imports::Stored> {
     blocking(move || {
         let started = std::time::Instant::now();
-        let result = imports::save(&source_dir(&app)?, link, source);
+        let result = imports::save(&source_dir(&app)?, source);
         diagnostics::Entry::new("import_source", started)
             .outcome(result.as_ref().err().copied())
             .write(&app);
@@ -298,19 +298,13 @@ async fn save_source(
 }
 
 #[tauri::command]
-async fn clipboard_source(app: AppHandle, demo: bool) -> Result<imports::Stored> {
-    blocking(move || {
-        let dir = (!demo).then(|| source_dir(&app)).transpose()?;
-        let started = std::time::Instant::now();
-        let result = imports::from_clipboard(dir.as_deref());
-        if !demo {
-            diagnostics::Entry::new("import_source", started)
-                .outcome(result.as_ref().err().copied())
-                .write(&app);
-        }
-        result
-    })
-    .await
+async fn inspect_source(text: Option<String>, png: Option<String>) -> Result<imports::Stored> {
+    blocking(move || imports::inspect(text, png)).await
+}
+
+#[tauri::command]
+fn discard_source(id: String) {
+    imports::discard(&id)
 }
 
 #[tauri::command]
@@ -469,7 +463,8 @@ fn main() {
             read_rules,
             choose_port,
             save_source,
-            clipboard_source,
+            inspect_source,
+            discard_source,
             remove_source,
             choose_path,
             core_request

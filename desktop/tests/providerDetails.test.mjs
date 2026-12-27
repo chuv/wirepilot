@@ -59,6 +59,17 @@ async function open(t) {
     window.isTauri = true
     window.calls = []
     window.pending = []
+    let preview
+    let serial = 0
+    let nextServers = data.servers
+    const local = {
+      ...data,
+      kind: 'config',
+      id: 'local',
+      title: 'Cached',
+      provider: 'v2rayN 1',
+      origin: 'b'.repeat(64),
+    }
     window.__TAURI_INTERNALS__ = {
       invoke: async (op, args = {}) => {
         window.calls.push(op)
@@ -70,10 +81,49 @@ async function open(t) {
         if (op === 'match_node' && args.previous === id && args.selected === 1 && args.current === next)
           return 2
         if (op === 'remove_source' && args.id === id) return
-        if (op === 'save_source' && args.link === 'first line\nsecond line')
-          return { ...data, ...quota, id: next, kind: 'config' }
+        if (op === 'discover_sources' && args.legacy[0] === id) {
+          if (args.folder && window.cancelFolder) return null
+          if (args.folder === false) return { sources: [], warnings: [] }
+          if (args.folder === true)
+            return {
+              sources: [
+                { ...data, id: 'old', title: 'Previous', provider: 'Hiddify 1', previous: id },
+                local,
+                { id: 'uncached', title: 'Remote', provider: 'Clash Verge Rev 1', kind: 'subscription' },
+              ],
+              warnings: [],
+            }
+        }
+        if (op === 'inspect_source') {
+          if (preview) throw Error('Previous selection still pending')
+          const handle = 'preview:' + ++serial
+          if (args.text === 'first line\nsecond line' && args.png === null)
+            preview = { ...data, ...quota, id: handle, kind: 'config' }
+          else if (args.text === null && args.png === null)
+            preview = { kind: 'vless', id: handle, servers: 1 }
+          else if (args.text === null && args.png === btoa('synthetic-png'))
+            preview = { kind: 'subscription', id: handle }
+          else if (args.text === 'happ://add/https://example.test/private' && args.png === null)
+            preview = { kind: 'subscription', id: handle }
+          else throw 'invalid_link'
+          return preview
+        }
+        if (op === 'discard_source' && preview?.id === args.id) {
+          preview = undefined
+          return
+        }
+        if (op === 'save_source' && Object.keys(args).length === 1) {
+          if (args.source === local.id) return { ...local, id: next }
+          if (args.source && args.source === preview?.id) {
+            const stored = { ...data, ...preview, id: next }
+            preview = undefined
+            if (window.failSave) throw 'source_missing'
+            nextServers = stored.servers
+            return stored
+          }
+        }
         if (op === 'profile_nodes')
-          return Array.from({ length: data.servers }, (_, index) => ({
+          return Array.from({ length: args.id === next ? nextServers : data.servers }, (_, index) => ({
             index,
             label: 'Server ' + index,
             country: index === 1 ? 'de' : 'it',
@@ -178,6 +228,13 @@ test('pasting a desktop config preserves newlines and persists only its descript
   })
   assert.equal(await input.inputValue(), '')
   await button('Добавить').click()
+  await page.getByText('9 серверов', { exact: true }).waitFor()
+  await page
+    .getByRole('dialog')
+    .getByText(/Пропущено серверов — 2/)
+    .waitFor()
+  assert.equal(await page.evaluate(() => window.calls.includes('save_source')), false)
+  await button('Импортировать').click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
   const providers = await saved()
   assert.equal(providers.length, 2)
@@ -192,11 +249,105 @@ test('file import rejects an oversized file locally and never saves its name or 
   const file = { name: 'synthetic-only.txt', mimeType: 'text/plain' }
   await input.setInputFiles({ ...file, buffer: Buffer.alloc(2 * 1024 * 1024 + 1) })
   await page.getByRole('alert').waitFor()
-  assert.equal(await page.evaluate(() => window.calls.includes('save_source')), false)
+  assert.equal(await page.evaluate(() => window.calls.includes('inspect_source')), false)
   await input.setInputFiles({ ...file, buffer: Buffer.from('first line\nsecond line') })
   await button('Добавить').click()
+  await button('Импортировать').click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
   const providers = await saved()
   assert.equal(providers.length, 2)
   assert.doesNotMatch(JSON.stringify(providers), /first line|second line|synthetic-only/)
+})
+
+test('native imports send PNG bytes to offline inspection and discard pending subscriptions on back or escape', async (t) => {
+  const { page, button, saved } = await open(t)
+  const dialog = page.getByRole('dialog')
+  await button('Добавить провайдера').click()
+  await page.getByLabel('Файл конфигурации').setInputFiles({
+    name: 'private.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('synthetic-png'),
+  })
+  await button('Добавить').click()
+  await button('Скачать и добавить').waitFor()
+  assert.doesNotMatch(await dialog.innerText(), /private|synthetic-png/)
+  await button('Назад').click()
+  await button('Очистить').click()
+  const field = page.getByLabel('Ссылка на подписку или сервер')
+  await field.fill('happ://add/https://example.test/private')
+  const detached = await field.elementHandle()
+  await button('Добавить').click()
+  await button('Скачать и добавить').waitFor()
+  assert.equal(await detached.evaluate((el) => el.value), '')
+  assert.doesNotMatch(await dialog.innerText(), /example\.test|private/)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls.filter((op) => ['inspect_source', 'discard_source', 'save_source'].includes(op)),
+    ),
+    ['inspect_source', 'discard_source', 'inspect_source', 'discard_source'],
+  )
+  assert.equal((await saved()).length, 1)
+})
+
+test('a failed download requires fresh inspection and approval before retry', async (t) => {
+  const { page, button, saved } = await open(t)
+  await button('Добавить провайдера').click()
+  await page.getByLabel('Ссылка на подписку или сервер').fill('happ://add/https://example.test/private')
+  await page.evaluate(() => (window.failSave = true))
+  await button('Добавить').click()
+  await button('Скачать и добавить').click()
+  await page.getByRole('alert').waitFor()
+  assert.equal((await saved()).length, 1)
+  await page.evaluate(() => (window.failSave = false))
+  await button('Добавить').click()
+  await button('Скачать и добавить').click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.equal((await saved())[1].kind, 'subscription')
+  assert.doesNotMatch(
+    await page.evaluate(() => JSON.stringify(localStorage)),
+    /example\.test|private|preview:/,
+  )
+})
+
+test('one local clipboard node imports immediately using its opaque preview handle', async (t) => {
+  const { page, button, saved } = await open(t)
+  await button('Добавить провайдера').click()
+  await button('Добавить из буфера').click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  const provider = (await saved())[1]
+  assert.equal(provider.servers, 1)
+  assert.equal(provider.source, 'Из буфера')
+  assert.doesNotMatch(JSON.stringify(provider), /preview:/)
+})
+
+test('folder picker cancellation preserves results, only new cached profiles are preselected', async (t) => {
+  const { page, button, saved } = await open(t)
+  const dialog = page.getByRole('dialog')
+  await button('Добавить провайдера').click()
+  assert.match(await dialog.innerText(), /независимую копию/)
+  await button('Найти на компьютере').click()
+  await dialog.getByText(/Не нашёл совместимых записей/).waitFor()
+  await button('Выбрать папку').click()
+  const check = (name) => dialog.getByRole('checkbox', { name })
+  assert.equal(await check(/Previous/).isChecked(), false)
+  assert.equal(await check(/Cached/).isChecked(), true)
+  assert.equal(await check(/Remote/).isChecked(), false)
+  await check(/Remote/).check()
+  await dialog.getByText(/загрузит подписки при импорте/).waitFor()
+  await page.evaluate(() => (window.cancelFolder = true))
+  await button('Выбрать папку').click()
+  assert.equal(await check(/Remote/).isChecked(), true)
+  assert.equal(await page.evaluate(() => window.calls.includes('save_source')), false)
+  await check(/Remote/).uncheck()
+  await button('Импортировать · 1').click()
+  await dialog.waitFor({ state: 'hidden' })
+  const providers = await saved()
+  assert.deepEqual(
+    providers.map((p) => p.title),
+    ['Test', 'Cached'],
+  )
+  assert.equal(providers[1].source, 'v2rayN')
+  assert.equal(providers[1].origin, 'b'.repeat(64))
 })

@@ -325,7 +325,10 @@ async function desktopWindow(t, options = {}) {
           window.removed.push(args.id)
           return
         }
-        if (op === 'clipboard_source') return { id: ids[2], kind: 'vless', servers: 2 }
+        if (op === 'inspect_source' && args.text === null && args.png === null)
+          return { id: 'preview:clipboard', kind: 'vless', servers: 2 }
+        if (op === 'save_source' && args.source === 'preview:clipboard')
+          return { id: ids[2], kind: 'vless', servers: 2 }
         if (op === 'ping_node') {
           window.pings.push(args)
           return { method: args.secureDns || args.index === 3 ? 'https' : 'tcp', ms: 8 }
@@ -354,7 +357,7 @@ async function desktopWindow(t, options = {}) {
             { id: 'tmp', provider: 'Hiddify', kind: 'subscription', servers: 2, origin: 'a'.repeat(64) },
           ]
         }
-        if (op === 'save_source' && args.source === 'tmp' && args.link === null) {
+        if (op === 'save_source' && args.source === 'tmp' && !('link' in args)) {
           if (settings.waitForImport) await new Promise((resolve) => (window.finishImport = resolve))
           return {
             id: settings.reimport ? ids[3] : ids[0],
@@ -469,7 +472,7 @@ async function desktopWindow(t, options = {}) {
     }
   }, options)
   await page.reload()
-  await ui.button('Этот компьютер').waitFor()
+  await ui.button('Обзор').waitFor()
   const calls = () => page.evaluate(() => window.calls)
   const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('wirepilot.v3.monitor')))
   const activate = async () => {
@@ -597,7 +600,7 @@ test('updates fail quietly offline, retry at six hours and discard a stale insta
   assert.deepEqual(await updateCalls(page), [checkUpdate, checkUpdate, downloadUpdate, installUpdate])
 })
 
-test('updates never run in unsigned builds or carry a pending download into demo mode', async (t) => {
+test('updates only run in signed builds and the old demo preference cannot switch off a native session', async (t) => {
   const unsigned = await desktopWindow(t, { fresh: true, updater: { enabled: false, offer: release } })
   await unsigned.button('Настройки').click()
   assert.equal(await unsigned.page.locator('.updates').count(), 0)
@@ -607,14 +610,13 @@ test('updates never run in unsigned builds or carry a pending download into demo
     updater: { enabled: true, offer: release, hold: 'check_update' },
   })
   await page.waitForFunction(() => window.finishUpdate && window.updateTick)
-  await button('Этот компьютер').click()
-  await dialog.getByRole('button', { name: /Демо-режим/ }).click()
-  await button('Демо-режим').waitFor()
+  assert.equal(await button('Этот компьютер').count(), 0)
+  assert.equal(await button('Демо-режим').count(), 0)
   await page.evaluate(() => window.finishUpdate())
-  await button('Настройки').click()
-  assert.equal(await page.evaluate(() => typeof window.updateTick), 'undefined')
-  assert.equal(await page.locator('.updates').count(), 0)
-  assert.deepEqual(await updateCalls(page), [checkUpdate])
+  await button('Обновления').click()
+  assert.equal(await page.evaluate(() => typeof window.updateTick), 'function')
+  await page.locator('.updates').waitFor()
+  assert.deepEqual(await updateCalls(page), [checkUpdate, downloadUpdate])
 })
 
 test('macOS explicit proxy starts, fails over, persists options and never requests unavailable components', async (t) => {
@@ -645,8 +647,8 @@ test('macOS explicit proxy starts, fails over, persists options and never reques
   await login.click()
   assert.deepEqual((await calls()).at(-1), { op: 'set_startup_options', login: true })
   assert.equal(await login.isChecked(), true)
-  await toggle('Подключать прокси при запуске').click()
-  assert.equal((await state()).autoConnect, false)
+  assert.equal(await toggle('Подключать прокси при запуске').count(), 0)
+  assert.equal((await state()).autoConnect, true)
   assert.doesNotMatch(await page.locator('body').innerText(), /Windows|UAC|EXE|WinDivert|администратора/)
   await button('Справка').first().click()
   const help = await dialog.innerText()
@@ -672,10 +674,12 @@ test('macOS explicit proxy starts, fails over, persists options and never reques
     [],
   )
   await page.reload()
-  assert.equal((await state()).autoConnect, false)
-  await button('Подключить').waitFor()
-  assert.deepEqual(await calls(), [])
-  assert.equal(await page.evaluate(() => window.intervals.size), 0)
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'publish'],
+  )
+  await page.waitForFunction(() => [...window.intervals.values()].includes(120000))
 })
 
 test('macOS imports local apps on demand and only downloads uncached subscriptions after selection', async (t) => {
@@ -702,7 +706,7 @@ test('macOS imports local apps on demand and only downloads uncached subscriptio
     api.invoke = async (method, args) => {
       if (method === 'discover_sources' && args.legacy.length === 0)
         return { sources, warnings: ['hiddify_cache'] }
-      if (method === 'save_source' && args.link === null) {
+      if (method === 'save_source' && !('link' in args)) {
         const source = sources.find((s) => s.id === args.source)
         window.imports.push(source.id)
         return {
@@ -757,7 +761,7 @@ test('macOS empty import distinguishes denied access and repeats discovery witho
   })
   await button('Добавить провайдера').click()
   await button('Из приложений').click()
-  await dialog.getByText(/разреши доступ/).waitFor()
+  await dialog.getByText(/Не удалось прочитать базу Hiddify/).waitFor()
   assert.match(await dialog.innerText(), /прочитать записи V2rayU/)
   assert.ok(await button('Импортировать · 0').isDisabled())
   await button('Повторить поиск').click()
@@ -823,7 +827,7 @@ test('macOS distinguishes a running ProxyBridge from an unconfirmed extension la
   const notice = page.locator('.intercept')
   const confirm = () => dialog.getByRole('button', { name: 'Применить правила' }).click()
   await page.evaluate(() => (window.conflict = true))
-  await toggle('Перехват приложений').click()
+  await button('Разрешить правила').click()
   await dialog.getByText(/разреши сетевое расширение ProxyBridge/).waitFor()
   await confirm()
   await notice.getByText(/Если ProxyBridge запущен отдельно/).waitFor()
@@ -867,18 +871,38 @@ test('macOS application rules use exact app or Unix paths and never send Windows
     ['/Applications/Choice.app', '/usr/bin/curl'],
   )
   await button('Обзор').click()
-  await toggle('Перехват приложений').click()
+  await button('Разрешить правила').click()
   assert.match(await dialog.innerText(), /При сбое возможен прямой выход/)
   assert.equal((await calls()).at(-1).op, 'publish')
   await button('Применить правила').click()
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   assert.equal((await calls()).at(-1).op, 'apply')
   assert.ok((await calls()).at(-1).rules.every((r) => r.protocol === 'tcp' && r.match === 'exact'))
-  assert.ok(await button('Добавить приложение').isDisabled())
-  assert.ok(await toggle('Правило · Choice.app').isDisabled())
+  assert.ok(await button('Добавить приложение').isEnabled())
+  await toggle('Правило · Choice.app').click()
+  await button('Отмена').click()
+  assert.equal((await calls()).at(-1).op, 'apply')
+  assert.ok(await toggle('Правило · Choice.app').isChecked())
+  await toggle('Правило · Choice.app').click()
+  await button('Продолжить').click()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
+  assert.deepEqual(
+    (await calls()).slice(-2).map((c) => c.op),
+    ['release', 'apply'],
+  )
+  assert.ok(!(await toggle('Правило · Choice.app').isChecked()))
   await page.reload()
   await activate()
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   assert.doesNotMatch(await page.locator('body').innerText(), /Windows|EXE|администратора|WinDivert/)
   await page.evaluate(() => {
     window.pending.bridge_status = 'mac_bridge_offline'
@@ -1016,14 +1040,14 @@ test('macOS VPN capabilities enable Cisco or OpenConnect independently of Window
   }
 })
 
-test('live mode connects saved plans, exposes only the fixed public port and restores independent switches', async (t) => {
+test('saved plans automatically publish the fixed port and apply rules without mode or power switches', async (t) => {
   const { page, button, toggle, dialog, calls, state, activate } = await desktopWindow(t)
   await activate()
   const plan = await state()
   const proxy = toggle('Локальный прокси')
   const intercept = toggle('Перехват приложений')
-  assert.equal(await proxy.isChecked(), true)
-  assert.equal(await intercept.isChecked(), true)
+  assert.equal(await proxy.count(), 0)
+  assert.equal(await intercept.count(), 0)
   assert.equal(plan.port, 2317)
   assert.equal(plan.proxyEnabled, true)
   assert.equal(plan.interceptionEnabled, true)
@@ -1045,53 +1069,82 @@ test('live mode connects saved plans, exposes only the fixed public port and res
     { op: 'publish', port: 2317 },
     { op: 'apply', rules: plan.rules.map((r) => ({ match: 'exact', ...r })) },
   ])
-  await button('Этот компьютер').click()
-  assert.ok(await dialog.locator('.mode-list button').first().isDisabled())
-  await button('Закрыть').click()
-  assert.ok(await toggle('Туннель Cisco').isDisabled())
-  await proxy.click()
-  assert.deepEqual((await calls()).at(-1), { op: 'unpublish' })
-  assert.equal((await state()).proxyEnabled, false)
-  assert.equal(await intercept.isChecked(), true)
-  await page.reload()
-  await activate()
-  assert.deepEqual(
-    (await calls()).map((x) => x.op),
-    ['start', 'probe', 'apply'],
-  )
-  assert.deepEqual(await page.evaluate(() => window.choices), [{ reserved: [2317], requested: null }])
-  await proxy.click()
-  assert.deepEqual((await calls()).at(-1), { op: 'publish', port: 2317 })
-  await intercept.click()
-  await button('Отмена').click()
-  assert.equal(await intercept.isChecked(), true)
-  await intercept.click()
-  await button('Остановить').click()
-  assert.equal((await calls()).at(-1).op, 'release')
-  assert.equal((await state()).interceptionEnabled, false)
-  assert.equal(await proxy.isChecked(), true)
-  await proxy.click()
-  assert.deepEqual((await calls()).slice(-2), [{ op: 'unpublish' }, { op: 'stop', port: 30270 }])
+  assert.equal(await button('Этот компьютер').count(), 0)
+  assert.equal(await button('Демо-режим').count(), 0)
+  assert.equal(await button('Остановить перехват').count(), 0)
   await toggle('Туннель Cisco').click()
+  await dialog.getByText(/смогут пойти напрямую/).waitFor()
   await button('Отмена').click()
-  assert.ok((await calls()).every((r) => r.op !== 'cisco_set'))
+  assert.ok((await calls()).every((r) => !['release', 'cisco_set'].includes(r.op)))
   await toggle('Туннель Cisco').click()
   await button('Отключить').click()
-  assert.deepEqual((await calls()).at(-1), { op: 'cisco_set', enabled: false })
-  await page.reload()
-  await page.locator('.hero-top').filter({ hasText: 'Нет подключения' }).waitFor()
-  assert.deepEqual(await calls(), [])
-  assert.equal(await intercept.isChecked(), false)
-  assert.equal(await proxy.isChecked(), false)
-  await intercept.click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(
+    (await calls()).slice(-3).map((c) => c.op),
+    ['release', 'cisco_set', 'apply'],
+  )
+  await button('Настройки').click()
+  assert.equal(await page.getByText('Режим работы').count(), 0)
+  await button('Завершить сессию').click()
+  await button('Завершить').click()
+  await button('Обзор').click()
+  await button('Подключить').click()
   await activate()
   assert.deepEqual(
-    (await calls()).map((x) => x.op),
+    (await calls()).slice(-5).map((c) => c.op),
+    ['quit', 'start', 'probe', 'publish', 'apply'],
+  )
+})
+
+test('old closed ports need consent, then follow the provider on subsequent launches', async (t) => {
+  const { page, button, calls, state, activate } = await desktopWindow(t, { plan: { proxyEnabled: false } })
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
     ['start', 'probe', 'apply'],
   )
-  await intercept.click()
-  await button('Остановить').click()
-  assert.deepEqual((await calls()).slice(-2), [{ op: 'release' }, { op: 'stop', port: 30270 }])
+  await button('Разрешить').click()
+  assert.deepEqual((await calls()).at(-1), { op: 'publish', port: 2317 })
+  assert.equal((await state()).proxyEnabled, true)
+  await page.reload()
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'publish', 'apply'],
+  )
+})
+
+test('VPN changes require a confirmed release, even when the tunnel is already connected', async (t) => {
+  const { page, button, toggle, dialog, calls, activate } = await desktopWindow(t)
+  await activate()
+  await page.evaluate(() => (window.pending.release = 'worker_timeout'))
+  await toggle('Туннель Cisco').click()
+  await button('Отключить').click()
+  await dialog.getByRole('alert').waitFor()
+  assert.equal((await calls()).at(-1).op, 'release')
+  assert.ok((await calls()).every((c) => c.op !== 'cisco_set'))
+})
+
+test('a successful VPN change must not hide a failed relay restart', async (t) => {
+  const { page, button, toggle, dialog, calls, activate } = await desktopWindow(t)
+  await activate()
+  await page.evaluate(() => (window.pending.apply = 'firewall_failed'))
+  await button('Рабочий VPN').click()
+  await toggle('Туннель Cisco').click()
+  await button('Отключить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await page
+    .locator('.toast.error')
+    .getByText(/Правила не применены/)
+    .waitFor()
+  await page
+    .getByRole('alert')
+    .filter({ hasText: /брандмауэра/ })
+    .waitFor()
+  assert.deepEqual(
+    (await calls()).slice(-3).map((c) => c.op),
+    ['release', 'cisco_set', 'apply'],
+  )
 })
 
 test('live port changes keep old bind on errors, honor a saved busy port and stay independent from interception', async (t) => {
@@ -1109,7 +1162,10 @@ test('live port changes keep old bind on errors, honor a saved busy port and sta
     (await calls()).map((x) => x.op),
     ['start', 'probe', 'publish', 'apply'],
   )
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   const edit = async (value) => {
     await dialog.getByLabel('Порт HTTP и SOCKS5').fill(String(value))
     await dialog.getByRole('button', { name: 'Сохранить' }).click()
@@ -1131,18 +1187,32 @@ test('live port changes keep old bind on errors, honor a saved busy port and sta
   await edit(1024)
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await state()).port, 1024)
-  await toggle('Локальный прокси').click()
   await button('Изменить порт').click()
   await edit(65535)
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await state()).port, 65535)
-  assert.equal((await calls()).at(-1).op, 'unpublish')
-  await toggle('Локальный прокси').click()
   assert.deepEqual((await calls()).at(-1), { op: 'publish', port: 65535 })
   await page.reload()
   await activate()
   assert.equal(await page.locator('.address span').textContent(), '127.0.0.1:65535')
   assert.deepEqual(await page.evaluate(() => window.choices), [{ reserved: [65535], requested: null }])
+})
+
+test('the first enabled proxy rule starts both outputs from idle and the last stops only the relay', async (t) => {
+  const { page, button, toggle, calls, activate } = await desktopWindow(t, { plan: { autoConnect: false } })
+  await button('Подключить').waitFor()
+  await toggle('Правило · draft.exe').click()
+  assert.deepEqual(await calls(), [])
+  await toggle('Правило · draft.exe').click()
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'publish', 'apply'],
+  )
+  await toggle('Правило · draft.exe').click()
+  await page.getByText('Перехват не требуется').waitFor()
+  assert.equal((await calls()).at(-1).op, 'release')
+  assert.match(await page.locator('.link-status').innerText(), /HTTP и SOCKS5/)
 })
 
 test('live modifications sync enabled rules, retain the confirmed plan after rejection and release an empty relay', async (t) => {
@@ -1265,7 +1335,10 @@ test('live mode warns about conflicts, fails closed on probe errors and never re
   })
   await button('Применить правила').click()
   await dialog.getByRole('button', { name: 'Применить правила' }).click()
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   await page.evaluate(() => window.probes.push('probe_unavailable'))
   await button('Проверить маршрут').click()
   await page.getByText('Маршрут не подтверждён').waitFor()
@@ -1273,7 +1346,7 @@ test('live mode warns about conflicts, fails closed on probe errors and never re
   await page.evaluate(() => window.probes.push('probe_failed', 'probe_timeout'))
   await button('Проверить маршрут').click()
   await page.getByText('Маршрут недоступен').waitFor()
-  assert.equal(await button('Остановить перехват').count(), 1)
+  assert.equal(await button('Остановить перехват').count(), 0)
   assert.ok((await calls()).every((r) => !['stop', 'release', 'quit'].includes(r.op)))
 })
 
@@ -1309,7 +1382,7 @@ test('import shows distinct pending states and waits for a complete catalog befo
   })
   await button('Добавить провайдера').click()
   await button('Найти на компьютере').click()
-  assert.ok(await button('Ищу записи Hiddify…').isDisabled())
+  assert.ok(await button('Ищу провайдеров…').isDisabled())
   assert.equal(await dialog.locator('form').getAttribute('aria-busy'), 'true')
   await page.evaluate(() => window.finishDiscovery())
   await dialog.getByText('Подписка · 2 сервера').waitFor()
@@ -1376,6 +1449,7 @@ test('live provider changes under interception preserve the last confirmed assig
   await button('Провайдеры').click()
   await button('Добавить провайдера').click()
   await button('Добавить из буфера').click()
+  await button('Импортировать').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await state()).providers.length, 3)
   await button('Обзор').click()
@@ -1463,7 +1537,6 @@ test('live rule import keeps the preview on rejection and confirms the full upda
 test('live diagnostics keep session events separate, filter failures and clear only on confirmation', async (t) => {
   const { page, button, toggle, calls, activate } = await desktopWindow(t)
   await activate()
-  await toggle('Локальный прокси').click()
   await button('Журнал').click()
   const plan = page.locator('.conn-row .conn-rule')
   await plan.filter({ hasText: /Перехват/ }).waitFor()
@@ -1684,7 +1757,10 @@ test('an initial DNS failure holds delivery until manual repair and uses the ver
   )
   assert.equal((await state()).providers[0].secureDns, true)
   await button('Обзор').click()
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   assert.match(await button('Проверить маршрут').textContent(), /31 мс/)
 })
 
@@ -1731,8 +1807,11 @@ test('suspended status retains the listener and rules until a manual probe resum
   })
   await button('Проверить маршрут').click()
   await page.getByText('Передача приостановлена', { exact: true }).waitFor()
-  assert.ok(await toggle('Локальный прокси').isChecked())
-  assert.ok(await toggle('Перехват приложений').isChecked())
+  assert.match(await page.locator('.link-status').innerText(), /HTTP и SOCKS5/)
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   assert.match(await page.locator('.port-tip').textContent(), /Порт прокси открыт, перехват активен/)
   assert.deepEqual(await state(), plan)
   assert.deepEqual(
@@ -1925,7 +2004,6 @@ test('upgrading a saved plan waits for an explicit review and excludes the pause
   assert.equal(await button('Пинг · сервер 1').count(), 0)
   await button('Закрыть').click()
   await button('Пауза · Primary').click()
-  await toggle('Локальный прокси').click()
   assert.equal((await state()).providers[0].paused, true)
   assert.ok(!(await state()).providersReviewedVersion)
   assert.deepEqual(await calls(), [])
@@ -1937,7 +2015,7 @@ test('upgrading a saved plan waits for an explicit review and excludes the pause
   assert.equal((await state()).providersReviewedVersion, 2)
   assert.deepEqual(
     (await calls()).map((c) => c.op),
-    ['start', 'probe', 'apply'],
+    ['start', 'probe', 'publish', 'apply'],
   )
   assert.deepEqual(
     (await calls()).filter((c) => c.provider).map((c) => c.provider),
@@ -2012,7 +2090,10 @@ test('interception failure keeps the initiating cause through polling, shows rea
   })
   await button('Восстановить перехват').click()
   await fault.waitFor({ state: 'hidden' })
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   await page.getByText('Маршрут недоступен').waitFor()
   assert.deepEqual(
     (await calls()).map((c) => c.op),
@@ -2042,7 +2123,10 @@ test('a failed rule update keeps the old list and recover never overwrites it wi
   await page.locator('.session-fault').getByText('rules_failed').waitFor()
   assert.deepEqual(await state(), original)
   await button('Восстановить перехват').click()
-  await page.getByText('Перехват активен', { exact: true }).waitFor()
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
   assert.deepEqual(
     (await calls()).slice(-3).map((c) => c.op),
     ['sync_rules', 'recover', 'probe'],
@@ -2395,7 +2479,7 @@ test('live checks run on a 120 second timer and suspend after the last failed ro
       clear(id)
     }
   })
-  await toggle('Локальный прокси').click()
+  await button('Разрешить').click()
   await activate()
   await page.waitForFunction(() => !!window.timer)
   await page.evaluate(() => {
@@ -2419,9 +2503,11 @@ test('live checks run on a 120 second timer and suspend after the last failed ro
   await page.waitForFunction(() => !window.timer)
   await button('Проверить маршрут').click()
   await page.waitForFunction(() => !!window.timer)
-  await toggle('Локальный прокси').click()
+  await button('Настройки').click()
+  await button('Завершить сессию').click()
+  await button('Завершить').click()
   await page.waitForFunction(() => !window.timer)
-  assert.equal((await calls()).at(-1).op, 'stop')
+  assert.equal((await calls()).at(-1).op, 'quit')
 })
 
 test('priority applies to all proxy rules. Direct assignments and disabled rows survive switches', async (t) => {
@@ -2533,7 +2619,7 @@ const withOpenConnect = {
   fresh: false,
   vpn: { ...standalone.vpn, configured: true },
 }
-const autoConnectLabel = 'Подключать всё при запуске'
+const autoConnectLabel = 'Подключать рабочий VPN при запуске'
 
 async function pollVpn(page) {
   const reads = await page.evaluate(() => {
@@ -2574,12 +2660,32 @@ test('auto-connect saves only the next launch preference, independently of Windo
   await button('Настройки').click()
   assert.equal(await auto.isChecked(), true)
   await auto.click()
-  assert.equal((await state()).autoConnect, false)
+  assert.equal((await state()).autoConnect, undefined)
   assert.deepEqual(await calls(), started)
   await page.reload()
-  await button('Подключить').waitFor()
+  await activate()
   await pollVpn(page)
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'publish', 'apply'],
+  )
+})
+
+test('legacy offline preference needs one confirmation to resume automatic proxy without VPN', async (t) => {
+  const { page, button, state, calls, activate } = await desktopWindow(t, {
+    ...withOpenConnect,
+    plan: { autoConnect: false },
+  })
+  await button('Настройки').click()
+  await button('Вернуть автоподключение').click()
+  assert.equal((await state()).autoConnect, undefined)
   assert.deepEqual(await calls(), [])
+  await page.reload()
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'publish', 'apply'],
+  )
 })
 
 test('auto-connect waits for both VPN status and successful connection before starting traffic', async (t) => {
@@ -2752,6 +2858,24 @@ test('auto-connect preserves the public proxy after VPN failure or declined elev
   }
 })
 
+test('restoring the selected VPN applies held rules once after a successful retry', async (t) => {
+  const { page, button, toggle, calls, activate, dialog } = await desktopWindow(t, {
+    ...withOpenConnect,
+    plan: { autoConnect: true },
+    vpnFailure: 'oc_trust',
+  })
+  await activate()
+  await page.evaluate(() => (window.vpnFailure = null))
+  await toggle('Туннель OpenConnect').click()
+  await button('Подключить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await pollVpn(page)
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['openconnect_set', 'start', 'probe', 'publish', 'openconnect_set', 'apply'],
+  )
+})
+
 test('auto-connect cannot be silently enabled when saving the plan fails', async (t) => {
   const { page, button, toggle, calls, state } = await desktopWindow(t, {
     ...withOpenConnect,
@@ -2803,9 +2927,7 @@ test('OpenConnect runs independently of Cisco, with native-only settings and exp
   assert.equal(await tunnel.isChecked(), true)
   assert.deepEqual((await calls()).at(-1), { op: 'openconnect_set', enabled: true })
   assert.ok(await button('Удалить настройки OpenConnect').isDisabled())
-  await button('Этот компьютер').click()
-  assert.ok(await dialog.locator('.mode-list button').first().isDisabled())
-  await button('Закрыть').click()
+  assert.equal(await button('Этот компьютер').count(), 0)
   await button('Журнал').click()
   await page.getByLabel('Поиск соединений').fill('OpenConnect')
   await page.getByText('Адаптер OpenConnect', { exact: true }).waitFor()
@@ -2822,7 +2944,7 @@ test('OpenConnect runs independently of Cisco, with native-only settings and exp
   assert.ok(await tunnel.isDisabled())
 })
 
-test('importing Cisco settings preserves the active session and requires pausing interception to switch', async (t) => {
+test('importing Cisco settings preserves the active session and reapplies rules after switching VPN', async (t) => {
   const { page, button, toggle, dialog, calls, activate } = await desktopWindow(t, {
     vpn: { ...standalone.vpn, importable: true },
   })
@@ -2834,15 +2956,16 @@ test('importing Cisco settings preserves the active session and requires pausing
   await dialog.waitFor({ state: 'hidden' })
   assert.deepEqual((await calls()).at(-1), { op: 'openconnect_import' })
   assert.equal(await toggle('Туннель Cisco').isChecked(), true)
-  assert.ok(await toggle('Туннель Cisco').isDisabled())
+  assert.ok(await toggle('Туннель Cisco').isEnabled())
   assert.ok(await button('OpenConnect').isDisabled())
   await button('Обзор').click()
-  await toggle('Перехват приложений').click()
-  await button('Остановить').click()
   await toggle('Туннель Cisco').click()
   await button('Отключить').click()
   await toggle('Туннель OpenConnect').waitFor()
-  assert.deepEqual((await calls()).at(-1), { op: 'cisco_set', enabled: false })
+  assert.deepEqual(
+    (await calls()).slice(-3).map((c) => c.op),
+    ['release', 'cisco_set', 'apply'],
+  )
   await button('Рабочий VPN').click()
   await button('Cisco').click()
   assert.ok(await toggle('Туннель Cisco').isEnabled())
@@ -2850,9 +2973,15 @@ test('importing Cisco settings preserves the active session and requires pausing
   await toggle('Туннель OpenConnect').click()
   await button('Подключить').click()
   await button('Обзор').click()
-  await toggle('Перехват приложений').click()
-  await page.getByText(/Для переключения VPN сначала останови перехват/).waitFor()
-  assert.ok(await toggle('Туннель OpenConnect').isDisabled())
+  await page
+    .locator('.link-status')
+    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
+    .waitFor()
+  assert.deepEqual(
+    (await calls()).slice(-3).map((c) => c.op),
+    ['release', 'openconnect_set', 'apply'],
+  )
+  assert.ok(await toggle('Туннель OpenConnect').isEnabled())
   assert.ok(await toggle('Туннель OpenConnect').isChecked())
   assert.equal((await calls()).filter((c) => c.op === 'openconnect_set').length, 1)
 })
@@ -2907,7 +3036,7 @@ test('a lost OpenConnect route allows a confirmed release without quitting the p
   await page.getByText('Перехват выключен', { exact: true }).first().waitFor()
   assert.equal((await calls()).at(-1).op, 'release')
   assert.ok(await toggle('Туннель OpenConnect').isEnabled())
-  assert.ok(await toggle('Локальный прокси').isChecked())
+  assert.match(await page.locator('.link-status').innerText(), /HTTP и SOCKS5/)
   assert.equal((await state()).interceptionEnabled, false)
   assert.ok((await calls()).every((c) => !['quit', 'stop', 'openconnect_set'].includes(c.op)))
 })
@@ -2961,8 +3090,6 @@ test('Cisco waits for user confirmation before reporting a connection', async (t
 
 test('native read-only mode cannot operate either VPN or relay', async (t) => {
   const { page, button, toggle, dialog } = await open(t, true)
-  await button('Демо-режим').click()
-  await dialog.getByText('Этот компьютер', { exact: true }).click()
   await page.getByText('Подключено', { exact: true }).waitFor()
   assert.ok(await toggle('Туннель Cisco').isDisabled())
   await button('Добавить приложение').click()
@@ -3114,8 +3241,6 @@ test('native observations remain transient, unverified routes are separate from 
       return invoke(method, args)
     }
   })
-  await button('Демо-режим').click()
-  await dialog.getByText('Этот компьютер', { exact: true }).click()
   assert.equal(await page.evaluate(() => window.calls.includes('connections')), false)
   await button('Журнал').click()
   await page.getByText('192.0.2.22:443').waitFor()
@@ -3143,11 +3268,9 @@ test('native plan holds only an opaque ID, rolls back failed save, blocks edits 
       write.call(this, k, v)
     }
     api.invoke = async (method, args) => {
-      if (method === 'save_source') {
-        if (args.link !== 'https://example.test/not-stored#secret' || args.source !== null)
-          throw 'invalid_link'
-        return { id, kind: 'subscription' }
-      }
+      if (method === 'inspect_source' && args.text === 'https://example.test/not-stored#secret')
+        return { id: 'preview:test', kind: 'subscription' }
+      if (method === 'save_source' && args.source === 'preview:test') return { id, kind: 'subscription' }
       if (method === 'remove_source') {
         if (args.id !== id) throw 'vault_failed'
         window.calls.push(method)
@@ -3159,17 +3282,17 @@ test('native plan holds only an opaque ID, rolls back failed save, blocks edits 
       return invoke(method, args)
     }
   })
-  await button('Демо-режим').click()
-  await dialog.getByText('Этот компьютер', { exact: true }).click()
   await button('Добавить провайдера').click()
   await dialog.getByLabel('Ссылка на подписку или сервер').fill('https://example.test/not-stored#secret')
   await button('Добавить').click()
+  await button('Скачать и добавить').click()
   await dialog.getByText(/Не удалось записать план/).waitFor()
   assert.equal(await page.evaluate(() => window.calls.includes('remove_source')), true)
   await page.evaluate(() => {
     window.denyStorage = false
   })
   await button('Добавить').click()
+  await button('Скачать и добавить').click()
   await dialog.waitFor({ state: 'detached' })
   const saved = await page.evaluate(() => localStorage.getItem('wirepilot.v3.monitor'))
   assert.match(saved, /sourceId/)
@@ -3188,39 +3311,36 @@ test('native plan holds only an opaque ID, rolls back failed save, blocks edits 
   )
 })
 
-test('native clipboard button requests only a descriptor and keeps the demo separate from real storage', async (t) => {
+test('native clipboard previews are opaque, cancellable and only saved on confirmation', async (t) => {
   const { page, button, dialog } = await open(t, true)
   await page.evaluate(() => {
     const api = window.__TAURI_INTERNALS__
     const invoke = api.invoke
     api.invoke = async (method, args) => {
-      if (method === 'clipboard_source') {
-        window.calls.push('clipboard-' + args.demo)
-        if (Object.keys(args).length !== 1) throw 'invalid_link'
-        return { id: args.demo ? '' : '00000000-0000-4000-8000-000000000002', kind: 'subscription' }
+      if (method === 'inspect_source' && args.text === null && args.png === null)
+        return { id: 'preview:one', kind: 'subscription' }
+      if (method === 'save_source' && args.source === 'preview:one') {
+        window.calls.push('confirmed')
+        return { id: '00000000-0000-4000-8000-000000000002', kind: 'subscription' }
       }
+      if (method === 'discard_source' && args.id === 'preview:one') return window.calls.push('cancelled')
       return invoke(method, args)
     }
   })
-  for (const mode of ['demo', 'monitor']) {
-    if (mode === 'monitor') {
-      await button('Демо-режим').click()
-      await dialog.getByText('Этот компьютер', { exact: true }).click()
-    }
-    await button('Добавить провайдера').click()
-    await button('Добавить из буфера').click()
-    await dialog.waitFor({ state: 'detached' })
-    const saved = await page.evaluate(
-      (m) => JSON.parse(localStorage.getItem('wirepilot.v3.' + m)).providers.at(-1),
-      mode,
-    )
-    assert.equal('sourceId' in saved, mode === 'monitor')
-    assert.equal(saved.kind, 'subscription')
-  }
-  assert.deepEqual(await page.evaluate(() => window.calls.filter((s) => s.startsWith('clipboard-'))), [
-    'clipboard-true',
-    'clipboard-false',
-  ])
+  await button('Добавить провайдера').click()
+  await button('Добавить из буфера').click()
+  await button('Скачать и добавить').waitFor()
+  assert.equal(await page.evaluate(() => window.calls.includes('confirmed')), false)
+  await button('Закрыть').click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.ok(await page.evaluate(() => window.calls.includes('cancelled')))
+  await button('Добавить провайдера').click()
+  await button('Добавить из буфера').click()
+  await button('Скачать и добавить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  const saved = await page.evaluate(() => localStorage.getItem('wirepilot.v3.monitor'))
+  assert.match(saved, /sourceId/)
+  assert.doesNotMatch(saved, /preview:one/)
 })
 
 test('a 50-node subscription is a single provider, server filter and selection survive restart', async (t) => {
@@ -3246,10 +3366,7 @@ test('a 50-node subscription is a single provider, server filter and selection s
 test('detected sources update an existing 0.2 profile even after renaming, duplicate labels do not change its server', async (t) => {
   const { page, button, dialog } = await open(t, true)
   await page.evaluate(() => {
-    const api = window.__TAURI_INTERNALS__
-    const invoke = api.invoke
     const id = '00000000-0000-4000-8000-000000000001'
-    const updated = '00000000-0000-4000-8000-000000000002'
     localStorage.setItem(
       'wirepilot.v1.monitor',
       JSON.stringify({
@@ -3272,6 +3389,13 @@ test('detected sources update an existing 0.2 profile even after renaming, dupli
         ciscoAuto: false,
       }),
     )
+  })
+  await page.reload()
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    const id = '00000000-0000-4000-8000-000000000001'
+    const updated = '00000000-0000-4000-8000-000000000002'
     api.invoke = async (method, args) => {
       if (method === 'discover_sources') {
         if (args.legacy[0] !== id) throw 'source_scan_failed'
@@ -3303,11 +3427,10 @@ test('detected sources update an existing 0.2 profile even after renaming, dupli
       return invoke(method, args)
     }
   })
-  await button('Демо-режим').click()
-  await dialog.getByText('Этот компьютер', { exact: true }).click()
   await button('Добавить провайдера').click()
   await button('Найти на компьютере').click()
   await dialog.getByText('Обновить «Мой выход»').waitFor()
+  await dialog.getByRole('checkbox').check()
   await button('Импортировать · 1').click()
   await dialog.waitFor({ state: 'detached' })
   const result = await page.evaluate(() => JSON.parse(localStorage.getItem('wirepilot.v3.monitor')))
@@ -3360,8 +3483,6 @@ test('native bulk import compensates failed writes and creates no listeners just
       return invoke(method, args)
     }
   })
-  await button('Демо-режим').click()
-  await dialog.getByText('Этот компьютер', { exact: true }).click()
   await button('Добавить провайдера').click()
   await button('Найти на компьютере').click()
   await button('Импортировать · 2').click()
@@ -3398,8 +3519,7 @@ test('Windows proposes an address without opening the proxy, reacts to a conflic
     window.port = 2317
     api.invoke = (op, args) => (op === 'choose_port' ? Promise.resolve(window.port) : invoke(op, args))
   })
-  await button('Демо-режим').click()
-  await dialog.getByText('Этот компьютер', { exact: true }).click()
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.getByText('127.0.0.1:2317', { exact: true }).waitFor()
   await page.evaluate(() => {
     window.port = 2318

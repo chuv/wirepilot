@@ -13,8 +13,8 @@ pub(super) fn title(raw: &str) -> Option<String> {
         || !text.chars().any(char::is_alphabetic)
         || !text
             .chars()
-            .all(|c| c.is_alphabetic() || c.is_ascii_digit() || " -()".contains(c))
-        || text.split([' ', '-', '(', ')']).any(|s| {
+            .all(|c| c.is_alphabetic() || c.is_ascii_digit() || " -()•".contains(c))
+        || text.split([' ', '-', '(', ')', '•']).any(|s| {
             let digits = s.chars().filter(char::is_ascii_digit).count();
             s.chars().count() > 18
                 || digits > 3

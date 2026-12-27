@@ -290,7 +290,6 @@ dialog:has(.servers) {
   text-align: right;
 }
 .source-list label {
-  padding: 12px;
   cursor: pointer;
   background: #10171e;
   border-color: #2d353d;
@@ -309,8 +308,17 @@ dialog:has(.servers) {
   margin: 0;
   accent-color: var(--accent);
 }
-.source-list label > small {
+.source-origin {
+  display: grid;
+  gap: 4px;
+  max-width: 32%;
+  text-align: right;
+}
+.source-origin small {
   font-size: 11px;
+}
+.source-primary {
+  color: var(--accent);
 }
 @media (max-width: 1110px) {
   .priority-row,

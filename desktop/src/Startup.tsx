@@ -75,18 +75,12 @@ export function Startup({ p }: { p: Pilot }) {
     }
   }
 
-  const legacy =
-    p.config.autoConnect === undefined &&
-    p.config.route.length > 0 &&
-    (p.proxyEnabled ||
-      (p.interceptionEnabled && p.config.rules.some((r) => r.enabled && r.target === 'proxy')))
   const locked = !!p.busy || p.ciscoBusy
   const vpn = p.vpnClient === 'openconnect' ? 'OpenConnect' : 'Cisco'
   const canSchedule = !p.mac && options?.scheduled !== undefined && p.env.admin
   const needsAdmin = !p.mac && !p.env.admin && (options?.scheduled || options?.otherTask)
   const loginLabel = p.mac ? 'Запускать при входе в macOS' : 'Запускать при входе в Windows'
-  const autoLabel =
-    p.hasVpn || p.hasInterception ? 'Подключать всё при запуске' : 'Подключать прокси при запуске'
+  const autoLabel = 'Подключать рабочий VPN при запуске'
   function chooseLogin() {
     if (!options) return
     if (!options.login && canSchedule) {
@@ -113,38 +107,37 @@ export function Startup({ p }: { p: Pilot }) {
   }
   return (
     <>
-      <div className="option">
-        <span>
-          {autoLabel}
-          <small>
-            {p.hasVpn && 'Сначала рабочий VPN (' + vpn + '), если он настроен. Затем '}
-            {p.hasInterception
-              ? p.hasVpn
-                ? 'включённые на обзоре прокси и перехват.'
-                : 'Запускать включённые на обзоре прокси и перехват.'
-              : p.hasVpn
-                ? 'включённый на обзоре локальный прокси.'
-                : 'Запускать локальный прокси, если он включён на обзоре.'}{' '}
-            Паузы провайдеров сохраняются. Изменение действует со следующего запуска WirePilot.
-          </small>
-          {legacy && (
+      {p.hasVpn && (
+        <div className="option">
+          <span>
+            {autoLabel}
             <small>
-              {p.hasVpn
-                ? 'Пока действует прежний режим без автоподключения VPN.'
-                : 'Пока действует прежний режим подключения.'}{' '}
-              <button className="text-btn" disabled={locked} onClick={() => p.setAutoConnect(false)}>
-                Запускать без подключений
-              </button>
+              Если {vpn} настроен, WirePilot сначала подключит его, затем проверит сервер прокси. Настройка
+              действует со следующего запуска.
             </small>
-          )}
-        </span>
-        <Switch
-          label={autoLabel}
-          value={p.config.autoConnect === true}
-          disabled={locked}
-          toggle={() => p.setAutoConnect(!p.config.autoConnect)}
-        />
-      </div>
+          </span>
+          <Switch
+            label={autoLabel}
+            value={p.config.autoConnect === true}
+            disabled={locked}
+            toggle={() => p.setAutoConnect(p.config.autoConnect ? undefined : true)}
+          />
+        </div>
+      )}
+      {p.config.autoConnect === false && (
+        <div className="option">
+          <span>
+            Запуск без подключений
+            <small>
+              Сохранена прежняя настройка. Можно вернуть автоматическое подключение прокси при запуске
+              WirePilot без запуска VPN.
+            </small>
+          </span>
+          <button className="secondary" disabled={locked} onClick={() => p.setAutoConnect(undefined)}>
+            Вернуть автоподключение
+          </button>
+        </div>
+      )}
       {p.hasLogin && (
         <div className="option">
           <span>

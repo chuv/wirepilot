@@ -30,6 +30,8 @@ tempfile = "3.27"
 url = "2"
 uuid = {version = "1", features = ["v4"]}
 wirepilot = {path = "../..", features = ["desktop"]}
+quircs = "0.10"
+png = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

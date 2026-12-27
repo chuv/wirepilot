@@ -91,9 +91,9 @@ fn refuse_ambiguous_inputs_before_storing_anything() {
         assert!(Payload::parse(text).is_err());
     }
     let dir = temporary_dir();
-    assert!(save(&dir, None, None).is_err());
-    assert!(save(&dir, Some(URL.into()), Some("other".into())).is_err());
-    assert!(save(&dir, Some("http://bad.test".into()), None).is_err());
+    assert!(save(&dir, "preview:invalid".into()).is_err());
+    assert!(inspect(Some(URL.into()), Some("other".into())).is_err());
+    assert!(inspect(Some("http://bad.test".into()), None).is_err());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     fs::remove_dir(dir).unwrap();
 }
@@ -353,7 +353,7 @@ fn mac_vault_rejects_redirected_paths_before_keychain_access() {
 fn mac_keychain_binds_large_records_to_their_identity_and_scope() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temporary_dir();
-    let record = save(&dir, Some(URL.into()), None).unwrap();
+    let record = save(&dir, inspect(Some(URL.into()), None).unwrap().id).unwrap();
     let source = dir.join(format!("wp-{}.wpk", record.id));
     let bytes = fs::read(&source).unwrap();
     assert_eq!(
@@ -567,7 +567,9 @@ fn plain_and_base64_lists_use_the_same_validation_and_keep_decoded_fragments() {
     fs::create_dir(&config).unwrap();
     let path = config.join("list.json");
     let left = URL.replace("#test", "#%F0%9F%87%A9%F0%9F%87%AA%20Frankfurt%201");
-    let right = URL.replace("#test", "#Amsterdam%202");
+    let right = URL
+        .replace("sid=00", "sid=01")
+        .replace("#test", "#Amsterdam%202");
     let raw = format!(
         "{left}\r\n{}\r\n{right}\r\nhttps://ignored.test",
         URL.replace("type=tcp", "type=ws")
@@ -586,5 +588,74 @@ fn plain_and_base64_lists_use_the_same_validation_and_keep_decoded_fragments() {
     }
     fs::remove_file(path).unwrap();
     fs::remove_dir(config).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn shared_links_decode_only_the_envelope_and_never_execute_commands() {
+    let https = "https://unit.test/feed?token=sample%2B1&b=2#Public%20name";
+    for app in [
+        "happ://add/",
+        "hiddify://import/",
+        "incy://add/",
+        "incy://import/",
+        "v2raytun://import/",
+    ] {
+        let direct = Payload::input(&format!("{app}{https}")).unwrap();
+        assert_eq!(direct.link.as_deref(), Some(https));
+        assert_eq!(direct.metadata.title.as_deref(), Some("Public name"));
+        assert_eq!(
+            Payload::input(&format!("{app}{URL}")).unwrap().nodes.len(),
+            1
+        );
+        assert!(Payload::input(&format!("{app}happ://add/{https}")).is_err());
+    }
+    let clash = Payload::input(
+        "clash://install-config?url=https%3A%2F%2Funit.test%2Fx%3Fa%3Db%252Bc&name=Example",
+    )
+    .unwrap();
+    assert_eq!(clash.link.as_deref(), Some("https://unit.test/x?a=b%2Bc"));
+    assert_eq!(clash.metadata.title.as_deref(), Some("Example"));
+    let outline = Payload::input("ssconf://unit.test/key#One").unwrap();
+    assert_eq!(outline.link.as_deref(), Some("https://unit.test/key#One"));
+    for input in [
+        "happ://crypt1/test",
+        "incy://crypt1/test",
+        "v2raytun://crypt/test",
+    ] {
+        assert_eq!(Payload::input(input).err(), Some("protected_link"));
+    }
+    for input in [
+        "ssconf://127.0.0.1/x",
+        "happ://add/http://unit.test",
+        "hiddify://connect/https://unit.test",
+        "clash://install-config?url=https://unit.test&url=https://next.test",
+        "incy://import/https%3A%2F%2Funit.test%0Ahttps%3A%2F%2Funit.test",
+        "clash://install-config?url=https://unit.test&script=x",
+    ] {
+        assert!(Payload::input(input).is_err());
+    }
+    assert!(input::qr_text(b"not an image").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn preview_requires_confirmation_and_clones_the_selected_version() {
+    let dir = temporary_dir();
+    let preview = inspect(Some(URL.into()), None).unwrap();
+    assert_eq!(preview.servers, Some(1));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    assert!(
+        !serde_json::to_string(&preview)
+            .unwrap()
+            .contains("192.0.2.")
+    );
+    let stored = save(&dir, preview.id.clone()).unwrap();
+    assert!(save(&dir, preview.id).is_err());
+    assert_eq!(config_text(&dir, &stored.id).unwrap(), URL);
+    let cancel = inspect(Some("https://unit.test/ignored".into()), None).unwrap();
+    discard(&cancel.id);
+    assert!(input::take(&cancel.id).is_err());
+    remove(&dir, &stored.id).unwrap();
     fs::remove_dir(dir).unwrap();
 }

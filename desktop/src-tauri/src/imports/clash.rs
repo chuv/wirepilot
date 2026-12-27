@@ -46,7 +46,7 @@ fn item<'a>(
     }
 }
 
-pub(super) fn parse(text: &str) -> Result<Value> {
+pub(super) fn yaml(text: &str) -> Result<Value> {
     let mut events = Parser::new_from_str(text).take(100_000);
     let mut next = || {
         events
@@ -58,16 +58,18 @@ pub(super) fn parse(text: &str) -> Result<Value> {
     if !matches!(next()?, Event::StreamStart) || !matches!(next()?, Event::DocumentStart(_)) {
         return Err(INVALID);
     }
-    let mut root = item(next()?, &mut next, 0)?;
+    let root = item(next()?, &mut next, 0)?;
     if !matches!(next()?, Event::DocumentEnd) || !matches!(next()?, Event::StreamEnd) {
         return Err(INVALID);
     }
-    let proxies = root
-        .get_mut("proxies")
-        .filter(|p| p.is_array())
-        .ok_or(INVALID)?
-        .take();
-    Ok(json!({"proxies":proxies}))
+    Ok(root)
+}
+
+pub(super) fn parse(text: &str) -> Result<Value> {
+    let mut root = yaml(text)?;
+    let fields = root.as_object_mut().ok_or(INVALID)?;
+    fields.retain(|key, _| matches!(key.as_str(), "proxies" | "proxy-providers"));
+    Ok(root)
 }
 
 type Fields = Map<String, Value>;

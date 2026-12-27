@@ -157,7 +157,7 @@
 }
 .live-hero .hero-content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 286px;
+  grid-template-columns: minmax(0, 1fr) 248px;
   align-items: center;
   gap: 20px;
   padding: 21px 24px;
@@ -191,34 +191,31 @@
   color: #b7d4d0;
   font-variant-numeric: tabular-nums;
 }
-.link-switches {
+.link-status {
   padding: 0 15px;
   background: #0e1e21ed;
   border: 1px solid #335354;
   border-radius: 12px;
   color: #9fafb8;
 }
-.link-switches > div {
+.link-status > div {
   display: flex;
   align-items: center;
   gap: 11px;
   padding: 12px 0;
 }
-.link-switches > div + div {
+.link-status > div + div {
   border-top: 1px solid #293d42;
 }
-.link-switches b {
+.link-status b {
   display: block;
   color: var(--text);
   font-size: 13px;
 }
-.link-switches small {
+.link-status small {
   display: block;
   margin-top: 3px;
   font-size: 12px;
-}
-.link-switches .switch {
-  margin-left: auto;
 }
 .live-hero .warn {
   color: #eab667;
@@ -232,7 +229,7 @@
     padding: 16px;
     gap: 12px;
   }
-  .link-switches {
+  .link-status {
     padding: 0 11px;
   }
 }

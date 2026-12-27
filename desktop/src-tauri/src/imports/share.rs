@@ -161,6 +161,10 @@ impl Params {
                 out["transport"] =
                     json!({"type":"httpupgrade","path":self.web_path()?,"host":self.take("host")});
             }
+            "xhttp" => {
+                let mode = self.0.remove("mode").unwrap_or_else(|| "auto".into());
+                out["transport"] = json!({"type":"xhttp","mode":mode,"path":self.web_path()?,"host":self.take("host")});
+            }
             _ => return Err(UNSUPPORTED),
         }
         Ok(())

@@ -158,6 +158,8 @@ pub(super) fn json_value(text: &str) -> Result<Value> {
 impl Metadata {
     pub(super) fn apply_headers(&mut self, headers: Self) {
         self.title = headers.title.or(self.title.take());
+        self.interval_hours = headers.interval_hours.or(self.interval_hours);
+        self.hide_url = headers.hide_url.or(self.hide_url);
         // HTTP Subscription-Userinfo takes precedence as a single header.
         // Zero/absent limits must not revive stale values from the body.
         if headers.has_usage {
@@ -174,6 +176,9 @@ impl Metadata {
         self.download = self.download.or(other.download);
         self.total = self.total.or(other.total);
         self.expire = self.expire.or(other.expire);
+        self.interval_hours = self.interval_hours.or(other.interval_hours);
+        self.hide_url = self.hide_url.or(other.hide_url);
+        self.refreshed_at = self.refreshed_at.or(other.refreshed_at);
     }
 
     pub(super) fn counter(&mut self, key: &str, value: &str) {
@@ -215,6 +220,16 @@ impl Metadata {
         };
         let value = value.trim();
         match key.trim().to_ascii_lowercase().as_str() {
+            "profile-update-interval" => {
+                if let Ok(hours @ 1..) = value.parse::<u16>() {
+                    self.interval_hours = Some(hours);
+                }
+            }
+            "hide-url" => match value.to_ascii_lowercase().as_str() {
+                "1" | "true" => self.hide_url = Some(true),
+                "0" | "false" => self.hide_url = Some(false),
+                _ => (),
+            },
             "subscription-userinfo" => {
                 self.has_usage = true;
                 for field in value.split(';') {
@@ -243,6 +258,7 @@ pub(super) fn protocol(node: &Value) -> &'static str {
         return "VLESS + REALITY";
     }
     match node["outbound"]["type"].as_str() {
+        Some("vless") if node["transport"]["type"] == "xhttp" => "VLESS + XHTTP",
         Some("vless") => "VLESS + TLS",
         Some("trojan") => "Trojan",
         Some("vmess") => "VMess",
@@ -335,6 +351,18 @@ pub(super) fn project(out: &Value) -> Option<Value> {
         if tls.values().any(Value::is_null) {
             return None;
         }
+        if let Some(value) = tls.get_mut("certificate") {
+            let pem = match value {
+                Value::String(pem) => pem.to_owned(),
+                Value::Array(lines) => lines
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?
+                    .join("\n"),
+                _ => return None,
+            };
+            *value = Value::String(pem.replace("\r\n", "\n"));
+        }
         // sing-box Listable accepts a single string as well as an array.
         // Hiddify uses the scalar form for Hysteria2 ("h3").
         if let Some(value) = tls.get_mut("alpn")
@@ -413,8 +441,19 @@ struct Reader {
     payload: Payload,
     count: usize,
     skipped: usize,
+    links: HashSet<Value>,
 }
 impl Reader {
+    // Labels and aliases are retained in the encrypted original. Compare the
+    // full projected node, as even identical host:port pairs may use different
+    // credentials, transports or TLS. Structured caches keep their own order.
+    fn link(&mut self, text: &str) -> Result<()> {
+        let row = share::node(text)
+            .ok()
+            .filter(|(node, _)| self.links.insert(node.clone()));
+        self.push(row)
+    }
+
     fn push(&mut self, row: Option<(Value, String)>) -> Result<()> {
         self.count += 1;
         if self.count > MAX_NODES {
@@ -467,6 +506,14 @@ impl Reader {
             }
             return Ok(());
         }
+        if let Some(providers) = item["proxy-providers"].as_object()
+            && !providers.is_empty()
+        {
+            if item["proxies"].as_array().is_none_or(Vec::is_empty) {
+                return Err("external_providers");
+            }
+            self.skipped += providers.len();
+        }
         if let Some(proxies) = item["proxies"].as_array() {
             for row in proxies {
                 self.push(clash::project(row))?;
@@ -474,7 +521,19 @@ impl Reader {
             return Ok(());
         }
         if let Some(link) = item.as_str() {
-            return self.push(share::node(link).ok());
+            return self.link(link);
+        }
+        // The JSON variant of an Outline dynamic access key omits the
+        // outbound type. Never infer it for a plugin or an unknown extension.
+        if item.as_object().is_some_and(|o| {
+            o.len() == 4
+                && ["server", "server_port", "method", "password"]
+                    .iter()
+                    .all(|k| o.contains_key(*k))
+        }) {
+            let mut out = item.clone();
+            out["type"] = json!("shadowsocks");
+            return self.push(project(&out).map(|node| (node, String::new())));
         }
         self.push(project(item).map(|node| (node, item["tag"].as_str().unwrap_or_default().into())))
     }
@@ -496,6 +555,7 @@ pub(super) fn document(raw: &str) -> Result<Payload> {
         },
         count: 0,
         skipped: 0,
+        links: HashSet::new(),
     };
     for line in lines(text).take(32) {
         if let Some(comment) = comment(line.trim()) {
@@ -503,19 +563,34 @@ pub(super) fn document(raw: &str) -> Result<Payload> {
         }
     }
     let text = skip_comments(text);
-    if text.starts_with(['{', '[']) || text.starts_with("/*") {
+    if text.starts_with('<') {
+        // A landing page may itself contain share examples on separate lines.
+        return Err(UNSUPPORTED);
+    } else if text.starts_with(['{', '[']) || text.starts_with("/*") {
         let value = json_value(text)?;
         reader.json(&value, 0)?;
-    } else if lines(text).any(|line| line.trim_start().starts_with("proxies:")) {
+    } else if lines(text).any(|line| {
+        let line = line.trim_start();
+        line.starts_with("proxies:") || line.starts_with("proxy-providers:")
+    }) {
         reader.json(&clash::parse(text)?, 0)?;
     } else if !text.contains(['\r', '\n']) {
+        if let Some((scheme, tail)) = text.split_once("://")
+            && scheme.eq_ignore_ascii_case("vless")
+            && tail.starts_with("00000000-0000-0000-0000-000000000000@")
+            && text.contains('#')
+        {
+            // Some panels use an unusable, nil account to display an error.
+            // Keep the existing subscription, never quote the provider text.
+            return Err("provider_notice");
+        }
         reader.push(Some(share::node(text)?))?;
     } else {
         for line in lines(text)
             .map(str::trim)
             .filter(|s| !s.is_empty() && comment(s).is_none())
         {
-            reader.push(share::node(line).ok())?;
+            reader.link(line)?;
         }
     }
     if reader.payload.nodes.is_empty() {

@@ -91,6 +91,8 @@ struct Tls {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     alpn: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    certificate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     utls: Option<Utls>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reality: Option<Reality>,
@@ -111,9 +113,39 @@ struct Reality {
     short_id: String,
 }
 
+// A single inline trust anchor for this outbound only. Never accept a path,
+// a client key or a bundle here. The engine parses and validates the X.509
+// certificate when constructing its private TLS client.
+fn inline_certificate(pem: &str) -> bool {
+    if pem.len() > 4096 {
+        return false;
+    }
+    let mut lines = pem.trim().lines();
+    let label = Some("CERTIFICATE-----");
+    if lines
+        .next()
+        .and_then(|line| line.strip_prefix("-----BEGIN "))
+        != label
+        || lines
+            .next_back()
+            .and_then(|line| line.strip_prefix("-----END "))
+            != label
+    {
+        return false;
+    }
+    STANDARD.decode(lines.collect::<String>()).is_ok_and(|der| {
+        matches!(&der[..], [0x30, 0x82, hi, lo, 0x30, ..]
+            if *hi != 0 && u16::from_be_bytes([*hi, *lo]) as usize == der.len() - 4)
+    })
+}
+
 impl Tls {
     fn valid(&self, quic: bool, tuic: bool) -> bool {
         self.enabled
+            && self
+                .certificate
+                .as_ref()
+                .is_none_or(|pem| self.reality.is_none() && inline_certificate(pem))
             && (self.server_name.is_empty() || valid_server(&self.server_name))
             && self.alpn.len() <= 8
             && ((tuic && self.alpn == ["h3", "spdy/3.1"])
@@ -175,6 +207,13 @@ enum Transport {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         host: String,
     },
+    Xhttp {
+        mode: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        path: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        host: String,
+    },
 }
 
 fn valid_path(path: &str) -> bool {
@@ -223,6 +262,13 @@ impl Transport {
             Self::HttpUpgrade { path, host } => {
                 valid_path(path) && (host.is_empty() || host_header(host))
             }
+            Self::Xhttp { mode, path, host } => {
+                matches!(
+                    mode.as_str(),
+                    "auto" | "packet-up" | "stream-up" | "stream-one"
+                ) && valid_path(path)
+                    && (host.is_empty() || host_header(host))
+            }
         }
     }
 }
@@ -264,7 +310,10 @@ impl Node {
                 .as_ref()
                 .is_some_and(|t| !t.valid(quic, matches!(self.outbound, Method::Tuic { .. })))
             || self.transport.as_ref().is_some_and(|t| {
-                quic || !t.valid() || (reality && !matches!(t, Transport::Grpc { .. }))
+                quic || !t.valid()
+                    || (reality && !matches!(t, Transport::Grpc { .. }))
+                    || (matches!(t, Transport::Xhttp { .. })
+                        && !matches!(self.outbound, Method::Vless { .. }))
             })
         {
             return false;

@@ -14,6 +14,8 @@ export interface Stored extends Quota {
   servers?: number
   origin?: string
   title?: string
+  interval_hours?: number
+  refreshed_at?: number
 }
 
 function counter(value?: number) {
@@ -42,14 +44,14 @@ function bytes(value: number) {
 }
 
 export function SubscriptionInfo({ item }: { item: Provider }) {
-  const [saved, setSaved] = useState<{ id: string; data: Quota }>()
+  const [saved, setSaved] = useState<Stored>()
   useEffect(() => {
     const id = item.sourceId
     if (!id) return
     let active = true
     void invoke<Stored>('source_metadata', { id })
       .then((data) => {
-        if (active && data.id === id) setSaved({ id, data: quota(data) })
+        if (active && data.id === id) setSaved(data)
       })
       .catch(() => {
         /* The saved summary remains available if a copy is offline. */
@@ -59,7 +61,7 @@ export function SubscriptionInfo({ item }: { item: Provider }) {
     }
   }, [item.sourceId])
   const { upload, download, total, expire, skipped } =
-    saved && saved.id === item.sourceId ? saved.data : quota(item)
+    saved && saved.id === item.sourceId ? quota(saved) : quota(item)
   const used = upload === undefined && download === undefined ? undefined : (upload ?? 0) + (download ?? 0)
   const end = expire && expire <= 8_640_000_000_000 ? new Date(expire * 1000) : undefined
   const expired = !!end && end.getTime() <= Date.now()
@@ -69,6 +71,16 @@ export function SubscriptionInfo({ item }: { item: Provider }) {
     parts.push((total ? '' : 'Использовано ') + bytes(used) + (total ? ' из ' + bytes(total) : ''))
   else if (total) parts.push('Лимит ' + bytes(total))
   if (skipped) parts.push('Пропущено серверов — ' + skipped)
+  if (saved && saved.id === item.sourceId && item.kind === 'subscription') {
+    const updated = counter(saved.refreshed_at)
+    if (updated && updated <= 8_640_000_000_000)
+      parts.push(
+        'Обновлено ' +
+          new Date(updated * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }),
+      )
+    const hours = counter(saved.interval_hours)
+    if (hours) parts.push('Интервал у провайдера — ' + hours + ' ч')
+  }
   if (!parts.length) return null
   const warning = expired || !!skipped || !!(total && used !== undefined && used >= total)
   const label = parts.join(' · ')

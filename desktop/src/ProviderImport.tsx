@@ -1,6 +1,15 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { ClipboardPaste, FileUp, Link2, MonitorDown, SlidersHorizontal } from 'lucide-react'
+import {
+  ClipboardPaste,
+  CloudDownload,
+  FileUp,
+  FolderOpen,
+  Link2,
+  MonitorDown,
+  Server,
+  SlidersHorizontal,
+} from 'lucide-react'
 import { serverList } from './Servers'
 import { Modal, ProviderForm } from './Forms'
 import { quota, type Stored } from './ConfigEditor'
@@ -25,6 +34,11 @@ interface Discovery {
   sources: Source[]
   warnings: string[]
 }
+type Input = 'clipboard' | 'link'
+interface Preview {
+  from: Input
+  value: Stored
+}
 interface Props {
   pilot: Pilot
   close: () => void
@@ -34,8 +48,30 @@ function sourceApp(source: Source) {
   return source.provider.replace(/ \d+$/, '')
 }
 
-function linkOnly(source: Source) {
+function linkOnly(source: Stored) {
   return source.kind === 'subscription' && !source.servers
+}
+
+function isPng(file: Blob) {
+  return file.type === 'image/png' || (file instanceof File && /\.png$/i.test(file.name))
+}
+
+function scrubOnDetach(input: HTMLInputElement | null) {
+  if (input)
+    return () => {
+      input.value = ''
+      input.removeAttribute('value')
+    }
+}
+
+// Rust bounds the dimensions before decoding. Keep the image out of the DOM.
+function pngData(file: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(Error('invalid_qr'))
+    reader.readAsDataURL(file)
+  })
 }
 
 const samples: Source[] = [
@@ -85,14 +121,22 @@ export function ProviderImport({ pilot: p, close }: Props) {
   const [pickedFile, chooseFile] = useState<Blob>()
   const [link, setLink] = useState('')
   const [discovery, setDiscovery] = useState<Discovery>()
+  const [preview, setPreview] = useState<Preview>()
+  const pending = useRef<string>(undefined)
+  function discard() {
+    const id = pending.current
+    pending.current = undefined
+    if (id) void invoke('discard_source', { id }).catch(() => {})
+  }
+  useEffect(() => discard, [])
   const sources = discovery?.sources
-  const [activity, setActivity] = useState<'find' | 'clipboard' | 'link' | 'found'>()
+  const [activity, setActivity] = useState<'find' | 'folder' | Input | 'found'>()
   const busy = activity !== undefined
   const [error, setError] = useState('')
-  const demo = p.mode === 'demo'
+  const demo = !p.env.native
   const searchLabel = p.mac ? 'Из приложений' : demo ? 'Найти на компьютере · демо' : 'Найти на компьютере'
-  const searching = p.mac ? 'Ищу провайдеров…' : 'Ищу записи Hiddify…'
   const { providers } = p.config
+  const first = p.desktop && !providers.some((x) => x.servers)
   const [picked, setPicked] = useState<string[]>([])
   const existing = (s: Source) =>
     providers.find(
@@ -104,6 +148,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
   }
   const eligible = (sources ?? []).filter((s) => !connected(s))
   const selected = eligible.filter((s) => picked.includes(s.id))
+  const primary = !providers.length ? (selected.find((s) => s.active) ?? selected[0]) : undefined
   const full = providers.length >= 16
   const over = providers.length + selected.filter((s) => !existing(s)).length > 16
   function name(base: string, rows: Provider[]) {
@@ -116,31 +161,40 @@ export function ProviderImport({ pilot: p, close }: Props) {
     return title
   }
 
-  async function find() {
+  async function find(folder = false) {
     if (busy) return
-    setActivity('find')
+    setActivity(folder ? 'folder' : 'find')
     setError('')
     try {
       const legacy = providers.filter((x) => x.sourceId && !x.origin).map((x) => x.sourceId)
-      const result = demo ? samples : await invoke<Discovery | Source[]>('discover_sources', { legacy })
+      const result = demo
+        ? samples
+        : await invoke<Discovery | Source[] | null>('discover_sources', { legacy, folder })
+      if (!result) return
       const scan = Array.isArray(result) ? { sources: result, warnings: [] } : result
       setDiscovery(scan)
-      setPicked(
-        scan.sources
-          .filter((s) => !connected(s) && (!existing(s) || s.previous) && !(p.mac && linkOnly(s)))
-          .map((s) => s.id),
-      )
+      setPicked(scan.sources.filter((s) => !existing(s) && s.servers).map((s) => s.id))
     } catch (e) {
       setError(problem(e))
     } finally {
       setActivity(undefined)
     }
   }
-  async function single(from: 'clipboard' | 'link'): Promise<Stored> {
-    if (from === 'clipboard' && p.env.native) return invoke('clipboard_source', { demo })
+  function pick(input: Blob) {
+    setLink('')
+    if (input.size > MAX_SOURCE || input.size === 0) {
+      chooseFile(undefined)
+      setError('Выбери непустой файл до 2 МБ.')
+      return
+    }
+    chooseFile(input)
+    setError('')
+  }
+  async function single(from: Input): Promise<Stored> {
+    if (from === 'clipboard' && !demo) return invoke('inspect_source', { text: null, png: null })
     let value = link
     if (pickedFile && from === 'link') {
-      if (pickedFile.size > MAX_SOURCE) throw Error('invalid_link')
+      if (isPng(pickedFile)) return invoke('inspect_source', { text: null, png: await pngData(pickedFile) })
       value = await pickedFile.text()
     } else if (from === 'clipboard') {
       try {
@@ -151,9 +205,9 @@ export function ProviderImport({ pilot: p, close }: Props) {
     }
     value = value.trim()
     if (!value || new TextEncoder().encode(value).length > MAX_SOURCE) throw Error('invalid_link')
-    if (!p.desktop && (value.length > 8192 || /[\r\n]/.test(value) || /[\s\\]/.test(value.split('#')[0])))
+    if (!demo) return invoke('inspect_source', { text: value, png: null })
+    if (value.length > 8192 || /[\r\n]/.test(value) || /[\s\\]/.test(value.split('#')[0]))
       throw Error('invalid_link')
-    if (!demo) return invoke('save_source', { link: value, source: null })
     const kind = demoKind(value)
     return { id: '', kind, servers: kind === 'subscription' ? undefined : 1 }
   }
@@ -161,14 +215,15 @@ export function ProviderImport({ pilot: p, close }: Props) {
     const results = await Promise.allSettled(ids.map((id) => invoke('remove_source', { id })))
     return results.every((r) => r.status === 'fulfilled')
   }
-  function sourceName(from: 'link' | 'clipboard' | 'found', kind: SourceKind, src?: Source, old?: Provider) {
+  function sourceName(from: Input | 'found', kind: SourceKind, src?: Source, old?: Provider) {
     if (!p.mac && old && !/^Hiddify \d+$/i.test(old.source)) return old.source
     if (src) return sourceApp(src)
     if (kind === 'subscription') return 'HTTPS'
+    if (from === 'link' && pickedFile && isPng(pickedFile)) return 'QR-код'
     if (from === 'link' && pickedFile instanceof File) return 'Из файла'
     return from === 'clipboard' || pickedFile ? 'Из буфера' : 'По ссылке'
   }
-  async function add(from: 'link' | 'clipboard' | 'found') {
+  async function add(from: Input | 'found') {
     if (busy || (from === 'found' ? !selected.length || over : full)) return
     setActivity(from)
     setError('')
@@ -179,14 +234,23 @@ export function ProviderImport({ pilot: p, close }: Props) {
     let reset = false
     let skipped = 0
     try {
-      const choices = from === 'found' ? selected : [undefined]
-      for (const src of choices) {
+      let choices: { value: Stored; src?: Source }[]
+      if (from === 'found') {
+        choices = selected.map((src) => ({ value: src, src }))
+      } else {
+        const value = preview?.value ?? (await single(from))
+        if (!demo && !preview && (value.kind === 'subscription' || value.servers !== 1 || value.skipped)) {
+          pending.current = value.id
+          setPreview({ from, value })
+          setActivity(undefined)
+          return
+        }
+        pending.current = undefined
+        choices = [{ value }]
+      }
+      for (const { value, src } of choices) {
         const old = src && existing(src)
-        const stored: Stored = src
-          ? demo
-            ? src
-            : await invoke('save_source', { link: null, source: src.id })
-          : await single(from === 'clipboard' ? 'clipboard' : 'link')
+        const stored: Stored = demo ? value : await invoke('save_source', { source: value.id })
         if (!demo) {
           if (!stored.id || providers.some((x) => x.sourceId === stored.id) || created.includes(stored.id))
             throw Error('vault_failed')
@@ -233,7 +297,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
           else reset = true
         }
         row.country = list[row.selected]?.country ?? 'local'
-        if (!providers.length && src?.active) preferred = row.id
+        if (src && src === primary) preferred = row.id
         if (old) {
           const index = next.indexOf(old)
           if (index < 0) throw Error('source_missing')
@@ -246,6 +310,8 @@ export function ProviderImport({ pilot: p, close }: Props) {
       }
       p.saveProviders(next, preferred || next[0].id)
     } catch (e) {
+      // Saving consumes a preview even if downloading or writing the plan failed.
+      setPreview(undefined)
       setError(
         (await cleanup(created))
           ? problem(e)
@@ -268,14 +334,91 @@ export function ProviderImport({ pilot: p, close }: Props) {
     close()
   }
   if (manual) return <ProviderForm pilot={p} close={close} back={() => setManual(false)} />
+  const dismiss = () => {
+    if (!busy) close()
+  }
+  const startup = first && (
+    <small className="warn">При первом импорте прокси может запуститься автоматически.</small>
+  )
+  const copyHint = !demo && (
+    <small>
+      WirePilot создаст независимую копию и сохранит ссылку для обновления подписки. Изменения в другом
+      приложении на копию не повлияют.
+    </small>
+  )
+  const search = (
+    <div className="source-search">
+      <button type="button" className="secondary" disabled={busy} onClick={() => void find()}>
+        <MonitorDown size={16} />
+        {activity === 'find' ? 'Ищу провайдеров…' : sources ? 'Повторить поиск' : searchLabel}
+      </button>
+      {!demo && (
+        <button type="button" className="secondary" disabled={busy} onClick={() => void find(true)}>
+          <FolderOpen size={16} />
+          {activity === 'folder' ? 'Читаю папку…' : 'Выбрать папку'}
+        </button>
+      )}
+    </div>
+  )
+  if (preview) {
+    const { value, from } = preview
+    const download = linkOnly(value)
+    return (
+      <Modal key="review" title={download ? 'Загрузить подписку?' : 'Проверь импорт'} close={dismiss}>
+        <form
+          className="source-review"
+          aria-busy={busy}
+          onSubmit={(e) => {
+            e.preventDefault()
+            void add(from)
+          }}
+        >
+          <div className="source-summary">
+            {download ? <CloudDownload size={20} /> : <Server size={20} />}
+            <div>
+              <b>
+                {value.title ||
+                  (download && from === 'clipboard' ? 'Подписка из буфера' : kindLabels[value.kind])}
+              </b>
+              <small>{download ? 'HTTPS · адрес скрыт' : serverCount(value.servers ?? 0)}</small>
+            </div>
+          </div>
+          {!!value.skipped && (
+            <small className="warn">
+              Пропущено серверов — {value.skipped}. Добавятся только совместимые.
+            </small>
+          )}
+          {download && (
+            <p>
+              WirePilot загрузит совместимые серверы и сохранит ссылку для обновлений. Провайдер может учесть
+              устройство уже при первой загрузке.
+            </p>
+          )}
+          {startup}
+          {p.desktop && <small>{AUTO_DNS_HINT}</small>}
+          <footer>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => {
+                discard()
+                setPreview(undefined)
+              }}
+            >
+              Назад
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? 'Добавляю…' : download ? 'Скачать и добавить' : 'Импортировать'}
+            </button>
+          </footer>
+        </form>
+      </Modal>
+    )
+  }
   if (sources)
     return (
-      <Modal
-        title={p.mac ? 'Импорт из приложений' : 'Импорт из Hiddify'}
-        close={() => {
-          if (!busy) close()
-        }}
-      >
+      <Modal key="sources" title="Импорт из приложений" close={dismiss}>
         <form
           className="found-profiles"
           aria-busy={busy}
@@ -284,14 +427,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
             void add('found')
           }}
         >
-          {p.mac && (
-            <div className="picker-heading">
-              <span>Hiddify и V2rayU</span>
-              <button type="button" className="text-btn" disabled={busy} onClick={() => void find()}>
-                {activity === 'find' ? searching : 'Повторить поиск'}
-              </button>
-            </div>
-          )}
+          {!demo && search}
           {discovery.warnings.length > 0 && (
             <small className="warn" role="status">
               {discovery.warnings.map(problem).join(' ')}
@@ -300,7 +436,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
           {sources.length ? (
             <>
               <div className="picker-heading">
-                <strong>Записи · {sources.length}</strong>
+                <strong>Найдено · {sources.length}</strong>
                 <button
                   type="button"
                   className="text-btn"
@@ -331,41 +467,40 @@ export function ProviderImport({ pilot: p, close }: Props) {
                           {kindLabels[s.kind]} · {s.servers ? serverCount(s.servers) : 'только ссылка'}
                           {s.active && ' · выбран в ' + sourceApp(s)}
                         </small>
+                        {!!s.skipped && <small className="warn">Пропущено серверов — {s.skipped}</small>}
                         {connected(s) ? (
                           <small className="warn">
-                            Для обновления выбери другого провайдера или отключи прокси и перехват.
+                            Для обновления поставь провайдера на паузу или выбери другого.
                           </small>
                         ) : (
                           old && <small>Обновить «{old.title}»</small>
                         )}
                       </span>
-                      <small>{s.provider}</small>
+                      <span className="source-origin">
+                        {s.title && <small>{sourceApp(s)}</small>}
+                        {s === primary && selected.length > 1 && (
+                          <small className="source-primary">Основной</small>
+                        )}
+                      </span>
                     </label>
                   )
                 })}
               </div>
-              {demo ? (
-                <small>Это пример импорта. Для поиска на диске выбери режим «Этот компьютер».</small>
-              ) : (
-                <small>
-                  {selected.some(linkOnly) && (
-                    <span className="warn">
-                      Для записей «только ссылка» WirePilot загрузит подписки при импорте.{' '}
-                    </span>
-                  )}
-                  Скопируются совместимые серверы. Страну и сервер можно сменить в «Провайдерах». Резерв
-                  выбираешь сам на обзоре.
+              {selected.some(linkOnly) && (
+                <small className="warn">
+                  Для записей «только ссылка» WirePilot загрузит подписки при импорте.
                 </small>
               )}
+              {demo ? <small>Пример импорта без доступа к данным приложений.</small> : copyHint}
+              {startup}
               {p.desktop && selected.some((s) => dnsMode(existing(s) ?? {}) === 'auto') && (
                 <small>{AUTO_DNS_HINT}</small>
               )}
             </>
           ) : (
             <p className="explain">
-              {p.mac
-                ? 'Не нашёл совместимых записей. Вернись назад, чтобы вставить ссылку или открыть файл конфигурации.'
-                : 'Не нашёл совместимых записей Hiddify у текущего пользователя.'}
+              Не нашёл совместимых записей. Укажи папку с данными приложения или вернись назад, чтобы вставить
+              ссылку или открыть файл.
             </p>
           )}
           {over && <p role="alert">Можно сохранить до 16 провайдеров. Сними лишние отметки.</p>}
@@ -390,12 +525,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
       </Modal>
     )
   return (
-    <Modal
-      title="Добавить провайдера"
-      close={() => {
-        if (!busy) close()
-      }}
-    >
+    <Modal key="input" title="Добавить провайдера" close={dismiss}>
       <form
         className="quick-profile"
         aria-busy={busy}
@@ -405,52 +535,88 @@ export function ProviderImport({ pilot: p, close }: Props) {
         }}
         autoComplete="off"
       >
-        <label>
-          {pickedFile
-            ? pickedFile instanceof File
-              ? 'Конфигурация из файла'
-              : 'Вставленная конфигурация'
-            : 'Ссылка на подписку или сервер'}
-          <span className="source-field">
-            <Link2 size={17} />
-            <input
-              data-focus
-              aria-label="Ссылка на подписку или сервер"
-              type="text"
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              placeholder={
-                pickedFile
-                  ? 'Готово к импорту · ' + Math.ceil(pickedFile.size / 1024) + ' КБ'
-                  : 'https://… или ссылка на сервер'
-              }
-              value={pickedFile ? '' : link}
-              disabled={busy}
-              onPaste={(e) => {
-                const text = e.clipboardData.getData('text/plain').trim()
-                if (/[\r\n]/.test(text)) {
-                  e.preventDefault()
+        <div className="picker-heading">
+          <label htmlFor="source-link">
+            {pickedFile
+              ? isPng(pickedFile)
+                ? 'QR-код'
+                : pickedFile instanceof File
+                  ? 'Конфигурация из файла'
+                  : 'Вставленная конфигурация'
+              : 'Ссылка на подписку или сервер'}
+          </label>
+          {!demo && (
+            <>
+              <input
+                ref={file}
+                type="file"
+                aria-label="Файл конфигурации"
+                hidden
+                accept=".json,.yaml,.yml,.txt,.conf,.ovpn,.png"
+                disabled={busy || full}
+                onChange={(e) => {
+                  const input = e.target.files?.[0]
+                  e.target.value = ''
+                  if (input) pick(input)
+                }}
+              />
+              <button
+                type="button"
+                className="text-btn"
+                disabled={busy || full}
+                onClick={() => {
+                  if (!pickedFile) return file.current?.click()
+                  chooseFile(undefined)
+                  setError('')
+                }}
+              >
+                <FileUp size={16} />
+                {pickedFile ? 'Очистить' : 'Открыть файл'}
+              </button>
+            </>
+          )}
+        </div>
+        <span className="source-field">
+          <Link2 size={17} />
+          <input
+            id="source-link"
+            ref={scrubOnDetach}
+            data-focus
+            aria-label="Ссылка на подписку или сервер"
+            type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder={
+              pickedFile
+                ? 'Готово к импорту · ' + Math.ceil(pickedFile.size / 1024) + ' КБ'
+                : 'https://… или ссылка на сервер'
+            }
+            value={pickedFile ? '' : link}
+            disabled={busy || full}
+            onPaste={(e) => {
+              const image = e.clipboardData.files[0]
+              const text = e.clipboardData.getData('text/plain').trim()
+              if (!demo && image && isPng(image)) {
+                e.preventDefault()
+                pick(image)
+              } else if (/[\r\n]/.test(text) || (!demo && text.length > 8192)) {
+                // Preserve line breaks and avoid rendering huge Base64 feeds as password dots.
+                e.preventDefault()
+                if (!demo) pick(new Blob([text]))
+                else {
                   setLink('')
-                  const data = new Blob([text])
-                  if (p.desktop && data.size <= MAX_SOURCE) {
-                    // A single-line HTML input strips newlines from pasted configs.
-                    chooseFile(data)
-                    setError('')
-                  } else {
-                    chooseFile(undefined)
-                    setError(p.desktop ? 'Размер конфигурации превышает 2 МБ.' : 'Вставь одну ссылку за раз.')
-                  }
+                  setError('Вставь одну ссылку за раз.')
                 }
-              }}
-              onChange={(e) => {
-                chooseFile(undefined)
-                setLink(e.target.value)
-                setError('')
-              }}
-            />
-          </span>
-        </label>
+              }
+            }}
+            onChange={(e) => {
+              chooseFile(undefined)
+              setLink(e.target.value)
+              setError('')
+            }}
+          />
+        </span>
         <div className="quick-actions">
           <button
             className={link || pickedFile ? 'secondary' : 'primary'}
@@ -459,7 +625,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
             onClick={() => void add('clipboard')}
           >
             <ClipboardPaste size={16} />
-            {activity === 'clipboard' ? 'Импортирую…' : 'Добавить из буфера'}
+            {activity === 'clipboard' ? 'Читаю…' : 'Добавить из буфера'}
           </button>
           <button
             className={link || pickedFile ? 'primary' : 'secondary'}
@@ -470,62 +636,33 @@ export function ProviderImport({ pilot: p, close }: Props) {
           </button>
         </div>
         {error && <p role="alert">{error}</p>}
-        <small>
-          {demo
-            ? 'Демо сохраняет только пример провайдера. Используй тестовую ссылку.'
-            : p.desktop
-              ? 'HTTPS-подписка загрузится при добавлении. Можно вставить список ссылок или конфигурацию до 2 МБ.'
-              : 'Источник будет зашифрован для твоей учётной записи. Скачивание подписок и подключение пока недоступны.'}
-        </small>
-        {p.desktop && (
-          <small>
-            Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и TUIC. Из файлов JSON, Clash YAML,
-            списков ссылок и Base64 импортируются только настройки серверов. {AUTO_DNS_HINT}
-          </small>
-        )}
-        {p.mac && !demo && (
-          <small>Для поиска записей Hiddify и V2rayU macOS может запросить доступ к их данным.</small>
+        {demo ? (
+          <small>В автономном примере используй тестовую ссылку. Соединения имитируются.</small>
+        ) : (
+          <details>
+            <summary>Форматы ссылок, файлов и QR-кодов</summary>
+            <small>
+              Ссылки Happ, INCY, v2RayTun, Hiddify, Clash и Outline, подписки по HTTPS. VLESS, VMess, Trojan,
+              Shadowsocks, Hysteria2 и TUIC.
+            </small>
+            <small>
+              Файлы до 2 МБ — JSON (Xray, sing-box), Clash YAML, список ссылок, Base64 или один QR-код в PNG
+              до 2048 × 2048.
+            </small>
+          </details>
         )}
         <div className="import-options">
-          <button type="button" className="text-btn" disabled={busy} onClick={() => void find()}>
-            <MonitorDown size={17} />
-            {activity === 'find' ? searching : searchLabel}
-          </button>
-          {p.desktop && (
-            <>
-              <input
-                ref={file}
-                type="file"
-                aria-label="Файл конфигурации"
-                hidden
-                accept=".json,.yaml,.yml,.txt,.conf"
-                disabled={busy || full}
-                onChange={(e) => {
-                  const input = e.target.files?.[0]
-                  e.target.value = ''
-                  if (!input) return
-                  if (input.size > MAX_SOURCE || input.size === 0) {
-                    chooseFile(undefined)
-                    setError('Выбери непустой файл до 2 МБ.')
-                    return
-                  }
-                  chooseFile(input)
-                  setLink('')
-                  setError('')
-                }}
-              />
-              <button
-                type="button"
-                className="text-btn"
-                disabled={busy || full}
-                onClick={() => (pickedFile ? chooseFile(undefined) : file.current?.click())}
-              >
-                <FileUp size={16} />
-                {pickedFile ? 'Очистить' : 'Открыть файл'}
-              </button>
-            </>
+          {!demo && (
+            <small>
+              <b>Установленные приложения</b>
+              {p.mac
+                ? 'Hiddify, v2rayN, Clash Verge Rev и V2rayU. macOS может запросить доступ к их данным.'
+                : 'Hiddify, v2rayN и Clash Verge Rev'}
+            </small>
           )}
-          {!p.desktop && (
+          {search}
+          {copyHint}
+          {demo && (
             <button
               type="button"
               className="text-btn muted"
@@ -537,12 +674,9 @@ export function ProviderImport({ pilot: p, close }: Props) {
             </button>
           )}
         </div>
-        {full && (
-          <small>
-            Достигнут лимит в 16 провайдеров. Можно обновить ранее добавленные из{' '}
-            {p.mac ? 'приложений' : 'Hiddify'}.
-          </small>
-        )}
+        {startup}
+        {p.desktop && <small>{AUTO_DNS_HINT}</small>}
+        {full && <small>Достигнут лимит в 16 провайдеров. Можно обновить ранее добавленных.</small>}
       </form>
     </Modal>
   )

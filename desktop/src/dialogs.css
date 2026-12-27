@@ -1,7 +1,4 @@
 /* Compact controls for the secondary views and modal editors. */
-.narrow-mode {
-  display: none;
-}
 .option,
 .log-row {
   min-height: 60px;
@@ -11,8 +8,7 @@
   color: #e3e7ed;
   font-size: 14px;
 }
-.option small,
-.mode-list small {
+.option small {
   display: block;
   margin-top: 4px;
   line-height: 1.55;
@@ -220,8 +216,7 @@ footer {
   color: var(--dim);
 }
 .picker button,
-.chosen,
-.mode-list button {
+.chosen {
   padding: 10px;
   display: flex;
   align-items: center;
@@ -257,17 +252,14 @@ footer {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.picker button:hover:not(:disabled),
-.mode-list button:hover:not(:disabled) {
+.picker button:hover:not(:disabled) {
   background: #222a34;
 }
-.picker button[aria-pressed='true'],
-.mode-list button.selected {
+.picker button[aria-pressed='true'] {
   background: #172d2c;
   border-color: #295b52;
 }
-.picker button > svg,
-.mode-list button.selected > svg {
+.picker button > svg {
   color: var(--accent);
 }
 .picker button[disabled] .app-icon,
@@ -285,25 +277,6 @@ footer {
   font-size: 12px;
   overflow-wrap: anywhere;
   user-select: text;
-}
-.mode-list {
-  display: grid;
-  gap: 7px;
-}
-.mode-list button {
-  padding: 14px;
-  background: #1c222b;
-  gap: 15px;
-  border-color: #2d3542;
-}
-.mode-list button span {
-  flex: 1;
-}
-.mode-list button > svg {
-  color: var(--quiet);
-}
-.mode-list small {
-  color: #b0bbca;
 }
 @media (min-width: 1450px) {
   :root {
@@ -407,12 +380,6 @@ footer {
   main {
     padding-inline: 23px;
   }
-  .mode-btn {
-    gap: 7px;
-  }
-  .mode-btn b {
-    font-size: 12px;
-  }
   .provider-row {
     gap: 13px;
   }
@@ -447,9 +414,7 @@ footer {
     justify-content: center;
     padding: 0;
   }
-  nav button > span,
-  .mode-btn > span:nth-child(2),
-  .mode-btn > .lucide {
+  nav button > span {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -463,22 +428,8 @@ footer {
     width: 6px;
     height: 6px;
   }
-  .mode-btn {
-    justify-content: center;
-  }
   .map {
     width: 61%;
-  }
-}
-@media (min-width: 796px) and (max-width: 970px) {
-  .narrow-mode {
-    display: block;
-    margin-right: auto;
-    background: #232932;
-    color: #c9d3e2;
-    border-radius: 6px;
-    padding: 3px 7px;
-    font-size: 11px;
   }
 }
 @media (max-width: 795px) {
@@ -504,6 +455,7 @@ footer {
   }
   .brand-icon {
     width: 27px;
+    height: 27px;
   }
   .side-bottom,
   nav {
@@ -520,22 +472,6 @@ footer {
   }
   .side-bottom {
     margin-left: auto;
-  }
-  .mode-btn {
-    width: auto;
-    padding: 0;
-    margin: 0;
-    border: 0;
-  }
-  .mode-btn > span:nth-child(2) {
-    position: static;
-    width: auto;
-    height: auto;
-    clip-path: none;
-  }
-  .mode-btn small,
-  .mode-btn > svg {
-    display: none;
   }
   main {
     padding: 20px 18px 32px;
@@ -587,18 +523,8 @@ footer {
     width: 34px;
     height: 35px;
   }
-  .side-bottom nav button:nth-child(2),
-  .mode-btn .mode-icon {
+  .side-bottom nav button:nth-child(2) {
     display: none;
-  }
-  .mode-btn {
-    padding: 7px 5px;
-    background: #212732;
-    border-radius: 6px;
-    gap: 0;
-  }
-  .mode-btn b {
-    font-size: 10px;
   }
   main {
     padding: 16px 12px 24px;
@@ -721,10 +647,6 @@ footer {
     font-size: 13px;
     gap: 10px;
   }
-  .mode-list button {
-    gap: 10px;
-    padding: 12px;
-  }
   .toast {
     right: 5vw;
   }
@@ -748,12 +670,6 @@ footer {
   }
   nav button {
     width: 31px;
-  }
-  .mode-btn b {
-    font-size: 9px;
-  }
-  .mode-btn {
-    padding-inline: 3px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -54,7 +54,7 @@ const messages: Record<string, string> = {
     'ProxyBridge остановился. Возможен прямой выход. Останови перехват перед повторным запуском.',
   mac_bridge_stop:
     'ProxyBridge не подтвердил остановку. Проверь состояние расширения в настройках сети macOS.',
-  mac_rules_active: 'Для изменения правил сначала останови перехват.',
+  mac_rules_active: 'Не удалось перезапустить ProxyBridge для изменения правил.',
   mac_path:
     'Выбери полный путь к приложению или исполняемому файлу без ссылок, масок, запятых и точек с запятой.',
   proxybridge_running:
@@ -68,7 +68,7 @@ const messages: Record<string, string> = {
   unexpected_core:
     'Файлы подключения не соответствуют этой версии WirePilot. Распакуй весь архив в новую папку.',
   missing_source: 'Сервер недоступен. Обнови подписку или повтори импорт провайдера.',
-  active_source: 'Сначала выбери другого провайдера или отключи прокси и перехват.',
+  active_source: 'Выбери другого провайдера или поставь этого на паузу.',
   no_matches: 'Нет запущенных программ для правила по подстроке. Запусти приложение и повтори попытку.',
   no_proxy_rules: 'Включи хотя бы одно правило «Через прокси».',
   unsupported_path: 'Для перехвата выбери путь или имя EXE из символов ASCII.',
@@ -86,7 +86,7 @@ const messages: Record<string, string> = {
   relay_udp_not_ready: 'Перехватчик не открыл UDP-порт 34011 вовремя.',
   relay_unavailable: 'Не удалось запустить локальный ретранслятор. Проверь порты 34010 и 34011.',
   relay_check_failed: 'Windows не подтвердила состояние ретранслятора. Проверь порты 34010 и 34011.',
-  routes_changed: 'Маршруты системы изменились. Останови перехват и включи его заново.',
+  routes_changed: 'Маршруты системы изменились. Останови перехват и примени правила заново.',
   routes_unavailable: 'Не удалось прочитать маршруты. Проверь сетевые адаптеры.',
   unsupported_cisco_routes: 'Не удалось исключить рабочие маршруты VPN. Перехват недоступен.',
   ingress_unavailable: 'Не удалось закрыть доступ к ретранслятору из сети. Перехват недоступен.',
@@ -122,14 +122,24 @@ const messages: Record<string, string> = {
   invalid_report: 'Ответ ядра не соответствует ожидаемому состоянию сессии.',
   rollback_failed: 'Не удалось восстановить прокси. Заверши сессию.',
   invalid_link: 'Проверь ссылку или конфигурацию. Параметры должны быть полными.',
+  invalid_qr: 'Выбери PNG с одним чётким QR-кодом. Максимальный размер — 2048 × 2048 пикселей и 2 МБ.',
+  protected_link:
+    'Ссылка защищена приложением. Запроси у провайдера обычную HTTPS-подписку или открытый ключ сервера.',
+  vpn_profile:
+    'Для этого VPN нужен отдельный клиент. WirePilot не запускает туннели WireGuard, Amnezia и OpenVPN.',
+  provider_notice:
+    'Вместо рабочих серверов пришло уведомление. Проверь лимит устройств и срок подписки в кабинете провайдера.',
+  external_providers:
+    'Список содержит внешние источники. Добавь HTTPS-ссылку на подписку отдельно или выбери файл с серверами.',
+  v2rayn: 'Часть записей v2rayN пропущена или есть дополнительные подписки без кэша. Проверь список.',
+  clash_verge: 'Некоторые профили Clash Verge Rev недоступны. Попробуй экспорт YAML.',
   unsupported_link: 'Не удалось распознать формат или протокол провайдера.',
   subscription_failed: 'Не удалось загрузить подписку. Проверь ссылку и доступ к провайдеру.',
   publish_failed: 'Не удалось открыть локальный прокси. Проверь доступность порта.',
   source_missing: 'Источник изменился или удалён. Повтори поиск.',
   missing_nodes: 'В источнике нет доступных серверов. Прежняя версия сохранена.',
   source_scan_failed: 'Не удалось прочитать записи приложений.',
-  hiddify_db:
-    'Не удалось прочитать базу Hiddify. При повторном поиске разреши доступ, если macOS его запросит.',
+  hiddify_db: 'Не удалось прочитать базу Hiddify. Закрой клиент и повтори поиск.',
   hiddify_cache: 'Кэш Hiddify недоступен. Найденные ссылки можно импортировать.',
   v2rayu: 'Не удалось прочитать записи V2rayU.',
   clipboard_unavailable: 'Буфер недоступен. Вставь ссылку в поле вручную.',
@@ -141,9 +151,9 @@ const messages: Record<string, string> = {
   session_busy: 'Дождись завершения текущей операции.',
   session_timeout: 'Ядро не ответило вовремя. Проверь состояние сессии.',
   session_offline: 'Связь с процессом потеряна. Применённые правила не подтверждены.',
-  bridge_active: 'Сначала останови перехват в разделе «Приложения».',
+  bridge_active: 'Операцию блокирует активный перехват. Проверь состояние сессии.',
   bridge_offline: 'Контроллер не запущен.',
-  profile_offline: 'Сначала включи прокси или перехват на обзоре и дождись проверки подключения.',
+  profile_offline: 'Выбери провайдера и дождись проверки подключения.',
   unknown_profile: 'Один из выходов недоступен. Проверь назначение правил.',
   missing_executable: 'Файл приложения не найден. Проверь путь.',
   worker_offline: 'Процесс перехвата остановился.',
@@ -363,6 +373,7 @@ export function usePilot(mode: Mode, env: Environment) {
     setBridge('fault')
   }, [])
   const [bridgeProblem, setBridgeProblem] = useState('')
+  const [conflict, setConflict] = useState(!!env.conflict)
   const [vpnAction, setVpnAction] = useState<'connect' | 'disconnect' | 'settings'>()
   const [startupProblem, setStartupProblem] = useState('')
   const [waitingForNetwork, setWaitingForNetwork] = useState(false)
@@ -383,7 +394,8 @@ export function usePilot(mode: Mode, env: Environment) {
     bridge !== 'fault' &&
     (mode === 'demo' ? delay !== null : typeof delay === 'number')
   const editingLocked = desktop ? bridge === 'fault' : bridge !== 'off'
-  const rulesLocked = editingLocked || (mac && bridge === 'active')
+  const rulesLocked = editingLocked || (mac && bridge === 'active' && !online)
+  const [confirmRestart, setConfirmRestart] = useState<(accepted: boolean) => void>()
   const native = mode !== 'demo'
   const canRun = !native || (desktop && env.core)
   const canCisco = !native || (desktop && env.cisco)
@@ -520,7 +532,7 @@ export function usePilot(mode: Mode, env: Environment) {
     lastPlan.current = next
     setConfig(next)
   }
-  function setAutoConnect(enabled: boolean) {
+  function setAutoConnect(enabled: true | undefined) {
     if (!desktop || locked.current) return
     try {
       commit({ ...config, autoConnect: enabled }, true)
@@ -550,6 +562,7 @@ export function usePilot(mode: Mode, env: Environment) {
       const confirmed = mac ? reply.external === true && reply.guarded === false : reply.guarded
       const healthy = reply.ok && confirmed && reply.worker_pid && checkedOrder(plan, reply, activePort)
       setBridge(healthy ? 'active' : 'fault')
+      if (healthy) setConflict(false)
       if (!healthy) throw Error(reply.error ?? 'mismatch')
     },
     [mac],
@@ -705,8 +718,13 @@ export function usePilot(mode: Mode, env: Environment) {
         if (active) return
       }
       if (env.startup === false || plan.autoConnect === false) return
+      const startingProxy =
+        prepared &&
+        !reviewPending &&
+        hasNode(availableProviders(plan)[0]) &&
+        (proxyEnabled || (interceptionEnabled && hasProxyRules(plan)))
+      if (env.startup && hasLogin && (plan.autoConnect || startingProxy) && !(await waitForNetwork())) return
       if (plan.autoConnect) {
-        if (env.startup && hasLogin && !(await waitForNetwork())) return
         try {
           if (hasVpn) await startVpn()
           else if (mac && preference)
@@ -859,32 +877,30 @@ export function usePilot(mode: Mode, env: Environment) {
     }
   }
 
-  type Output = 'all' | 'proxy' | 'intercept'
-  function requested(plan: Config, scope: Output, manual: boolean) {
+  function requested(plan: Config, manual = false) {
     return {
-      proxy: scope !== 'intercept' && plan.proxyEnabled !== false && !published && !!plan.port,
+      proxy: plan.proxyEnabled !== false && !published && !!plan.port,
       intercept:
-        scope !== 'proxy' &&
         !holdInterception.current &&
         (plan.interceptionEnabled ?? !mac) &&
         bridge === 'off' &&
         canIntercept &&
-        (!env.conflict || manual) &&
+        (!conflict || manual) &&
         hasProxyRules(plan),
     }
   }
 
-  async function publish(port?: number) {
-    const reply = requireOk(await send(port === undefined ? { op: 'unpublish' } : { op: 'publish', port }))
+  async function publish(port: number) {
+    const reply = requireOk(await send({ op: 'publish', port }))
     if (reply.public_port !== port) throw Error('mismatch')
     setPublished(port)
     setProxyProblem('')
   }
 
-  async function enable(plan: Config, active: Binding, scope: Output = 'all', manual = false) {
-    const outputs = requested(plan, scope, manual)
+  async function enable(plan: Config, active: Binding, manual = false) {
+    const outputs = requested(plan, manual)
     // An occupied public port must not disable a working application relay.
-    if (outputs.proxy) {
+    if (outputs.proxy && plan.port) {
       try {
         await publish(plan.port)
       } catch (e) {
@@ -892,20 +908,32 @@ export function usePilot(mode: Mode, env: Environment) {
         notify(problem(e), true)
       }
     }
-    if (outputs.intercept) {
-      try {
-        readBridge(requireOk(await send(liveRuleCommand(plan))), plan, active.port)
-        setBridgeProblem('')
-      } catch (e) {
-        commandFailure.current = errorCode(e)
-        const message = commandProblem(e)
-        setBridgeProblem(message)
-        notify(message, true)
-      }
+    if (outputs.intercept) await applyRules(plan, active)
+  }
+
+  async function applyRules(plan: Config, active: Binding) {
+    try {
+      readBridge(requireOk(await send(liveRuleCommand(plan))), plan, active.port)
+      setBridgeProblem('')
+      return true
+    } catch (e) {
+      commandFailure.current = errorCode(e)
+      const message = commandProblem(e)
+      setBridgeProblem(message)
+      notify(message, true)
+      return false
     }
   }
 
-  async function connect(plan: Config, scope: Output = 'all', manual = false) {
+  async function releaseRules() {
+    requireOk(await send({ op: 'release' }))
+    commandFailure.current = undefined
+    setFault(undefined)
+    setBridge('off')
+    setBridgeProblem('')
+  }
+
+  async function connect(plan: Config, manual = false) {
     if (
       !desktop ||
       plan.providersReviewedVersion !== PROVIDER_REVIEW ||
@@ -916,7 +944,7 @@ export function usePilot(mode: Mode, env: Environment) {
       (live && suspended)
     )
       return
-    const outputs = requested(plan, scope, manual)
+    const outputs = requested(plan, manual)
     const list = availableProviders(plan)
     if ((!outputs.proxy && !outputs.intercept) || !hasNode(list[0])) return
     let active = live
@@ -930,7 +958,7 @@ export function usePilot(mode: Mode, env: Environment) {
       if (checked.ms === null) return
       active = checked.live
     }
-    await enable(plan, active, scope, manual)
+    await enable(plan, active, manual)
   }
 
   async function stopEngine() {
@@ -942,15 +970,14 @@ export function usePilot(mode: Mode, env: Environment) {
     setDelay(undefined)
   }
 
-  async function setProxy(enabled: boolean) {
+  // Compatibility with a deliberately closed port in an older plan.
+  async function openPort() {
     if (!desktop || ciscoBusy || bridge === 'fault') return
     await perform('proxy', async () => {
-      const plan = { ...config, proxyEnabled: enabled }
-      if (!enabled && published) await publish()
-      commit(plan)
+      const plan = { ...config, proxyEnabled: true }
+      commit(plan, true)
       setProxyProblem('')
-      if (enabled) await connect(plan, 'proxy', true)
-      else if (bridge === 'off') await stopEngine()
+      await connect(plan)
     })
   }
 
@@ -974,32 +1001,28 @@ export function usePilot(mode: Mode, env: Environment) {
         if (chosen !== port) throw Error('port_in_use')
         commit(plan, true)
         setProxyProblem('')
-        await connect(plan, 'proxy', true)
+        await connect(plan)
       }
     })
     if (!ok) throw actionError.current ?? Error('session_busy')
   }
 
-  async function setInterception(enabled: boolean) {
-    if (!desktop || !hasInterception || ciscoBusy || (bridge === 'fault' && (enabled || !routeFault))) return
+  async function apply(intent: 'apply' | 'release' = 'apply') {
+    if (intent === 'release' ? !routeFault : !canApply) return
     await perform('apply', async () => {
+      const enabled = intent === 'apply'
+      if (!enabled) await releaseRules()
       holdInterception.current = false
       const plan = { ...config, interceptionEnabled: enabled }
-      if (!enabled && bridge !== 'off') {
-        requireOk(await send({ op: 'release' }))
-        commandFailure.current = undefined
-        setFault(undefined)
-        setBridge('off')
-      }
       commit(plan)
       setBridgeProblem('')
-      if (enabled) await connect(plan, 'intercept', true)
+      if (enabled) await connect(plan, true)
       else if (!published) await stopEngine()
     })
   }
 
   async function toggleProxy() {
-    if (desktop) return setProxy(!proxyEnabled)
+    if (desktop) return
     if (!canRun || ciscoBusy || editingLocked || (!live && (!current || needsSource))) return
     await perform('proxy', async () => {
       if (live) {
@@ -1020,8 +1043,16 @@ export function usePilot(mode: Mode, env: Environment) {
     if (!desktop || ciscoBusy || busy || cisco?.connected === undefined) return
     const changed = previousCisco.current !== undefined && previousCisco.current !== cisco.connected
     previousCisco.current = cisco.connected
+    if (changed && cisco.connected && holdInterception.current && bridge === 'off') {
+      holdInterception.current = false
+      setStartupProblem('')
+      if (canApply && interceptionEnabled && live && !conflict) {
+        void perform('apply', () => connect(config))
+        return
+      }
+    }
     if (changed && online && !suspended && autoDns.current) void probe(true)
-  }, [desktop, cisco?.connected, ciscoBusy, busy, online, suspended])
+  }, [desktop, cisco?.connected, ciscoBusy, busy, online, suspended, bridge])
   function probe(silent = false) {
     if (!desktop || !live || ciscoBusy || bridge === 'fault' || pausedLive || reviewPending) return
     return perform('probe', async () => {
@@ -1216,31 +1247,42 @@ export function usePilot(mode: Mode, env: Environment) {
       return false
     }
     const plan = { ...config, rules: next }
-    return perform('rules', async () => {
+    let cancelled = false
+    const saved = await perform('rules', async () => {
       const idle = desktop && bridge === 'active' && !hasProxyRules(plan)
-      if (bridge === 'active') {
-        if (idle) {
-          requireOk(await send({ op: 'release' }))
-          setBridge('off')
-        } else {
-          const command = cmd ?? liveRuleCommand(plan, 'sync_rules')
-          readBridge(requireOk(await send(command)), plan, live?.port)
+      const restart = mac && bridge === 'active' && !idle
+      if (restart) {
+        const accepted = await new Promise<boolean>((resolve) =>
+          setConfirmRestart(() => (ok: boolean) => {
+            setConfirmRestart(undefined)
+            resolve(ok)
+          }),
+        )
+        if (!accepted) {
+          cancelled = true
+          return
         }
+      }
+      if (idle || restart) {
+        await releaseRules()
+      } else if (bridge === 'active') {
+        const command = cmd ?? liveRuleCommand(plan, 'sync_rules')
+        readBridge(requireOk(await send(command)), plan, live?.port)
         setBridgeProblem('')
       }
       commit(plan)
       notify(message)
       try {
         if (idle && !published) await stopEngine()
-        if (desktop && bridge === 'off' && !hasProxyRules(config) && hasProxyRules(plan))
-          await connect(plan, 'intercept')
+        if (restart && live) await applyRules(plan, live)
+        if (desktop && bridge === 'off' && !hasProxyRules(config) && hasProxyRules(plan)) await connect(plan)
       } catch (e) {
-        // The list has already been accepted. Keep a failed connection attempt
-        // separate from the form result to avoid resubmitting duplicate rows.
+        // A saved rule must not be added twice after a failed connection.
         setBridgeProblem(problem(e))
         notify(problem(e), true)
       }
     })
+    return saved && !cancelled
   }
   const toggleRule = (r: Rule) =>
     updateRules(
@@ -1273,7 +1315,6 @@ export function usePilot(mode: Mode, env: Environment) {
       config.rules.filter((i) => i.id !== r.id),
       'Правило удалено',
     )
-  const apply = (intent: 'apply' | 'release' = 'apply') => setInterception(intent === 'apply')
   async function closeSession() {
     requireOk(await send({ op: 'quit' }))
     setBridge('off')
@@ -1321,7 +1362,7 @@ export function usePilot(mode: Mode, env: Environment) {
     if (!desktop || live || ciscoBusy || bridge !== 'off') return
     return perform('startup', () => connect(config))
   }
-  const requestedNow = requested(config, 'all', false)
+  const requestedNow = requested(config)
   const willConnect = !!(env.core && hasNode(current) && (requestedNow.proxy || requestedNow.intercept))
   function confirmProviders() {
     if (!reviewPending || live || ciscoBusy || bridge !== 'off') return
@@ -1396,27 +1437,47 @@ export function usePilot(mode: Mode, env: Environment) {
     notify(change.kind === 'forget' ? 'Настройки OpenConnect удалены' : 'Настройки OpenConnect сохранены')
   }
   async function toggleVpn(client: VpnClient, enabled: boolean) {
-    if (desktop && bridge !== 'off') throw Error('bridge_active')
+    if (desktop && (bridge === 'fault' || (bridge === 'active' && !online))) throw Error('bridge_active')
     if (client !== vpnClient || !cisco) throw Error('settings_changed')
     const open = client === 'openconnect'
     if (open && (!oc || (enabled && (!oc.configured || !oc.available || !canOpenConnect))))
       throw Error('settings_changed')
     if (!open && (!canCisco || !cisco.installed)) throw Error('cisco_unavailable')
     if (enabled === vpnActive) return
+    let restored = true
     try {
-      const state = await vpnRequest(enabled ? 'connect' : 'disconnect', () =>
-        desktop
-          ? invoke<Cisco>(open ? 'openconnect_set' : 'cisco_set', { enabled })
-          : Promise.resolve(demoCisco(enabled)),
-      )
-      if (open) {
-        if (state.openconnect?.running !== enabled || (enabled && !state.connected))
-          throw Error(state.openconnect?.error ?? 'oc_failed')
-      } else if (state.connected !== enabled || state.openconnect?.running) throw Error('cisco_state_unknown')
+      await vpnRequest(enabled ? 'connect' : 'disconnect', async () => {
+        // Release only after the user confirms the VPN change. Neither a
+        // failed release nor an unhealthy guard may proceed to the VPN call.
+        const restart = desktop && bridge === 'active'
+        if (restart) await releaseRules()
+        let success = false
+        try {
+          const state = desktop
+            ? await invoke<Cisco>(open ? 'openconnect_set' : 'cisco_set', { enabled })
+            : demoCisco(enabled)
+          if (open) {
+            if (state.openconnect?.running !== enabled || (enabled && !state.connected))
+              throw Error(state.openconnect?.error ?? 'oc_failed')
+          } else if (state.connected !== enabled || state.openconnect?.running)
+            throw Error('cisco_state_unknown')
+          success = true
+          return state
+        } finally {
+          if (
+            live &&
+            (restart ||
+              (success && holdInterception.current && canApply && online && interceptionEnabled && !conflict))
+          ) {
+            restored = await applyRules(config, live)
+          }
+        }
+      })
       const label = open ? 'OpenConnect' : 'Cisco'
       holdInterception.current = false
       setStartupProblem('')
-      notify(enabled ? 'Туннель ' + label + ' подключён' : 'Туннель ' + label + ' отключён')
+      const message = 'Туннель ' + label + (enabled ? ' подключён' : ' отключён')
+      notify(restored ? message : message + '. Правила не применены. Возможен прямой выход.', !restored)
     } catch (e) {
       notify(problem(mac && errorCode(e) === 'oc_unavailable' ? 'oc_helper' : e), true, false)
       throw e
@@ -1468,8 +1529,10 @@ export function usePilot(mode: Mode, env: Environment) {
     port,
     published,
     setPort,
-    setProxy,
-    setInterception,
+    openPort,
+    confirmRestart,
+    heldForVpn: holdInterception.current,
+    conflict,
     proxyEnabled,
     interceptionEnabled,
     proxyProblem,

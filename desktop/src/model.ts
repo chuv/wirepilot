@@ -85,7 +85,7 @@ export interface Config {
   proxyEnabled?: boolean
   interceptionEnabled?: boolean
   providersReviewedVersion?: number
-  // Missing on earlier desktop plans: restore outputs but never dial a VPN.
+  // Default: proxy and rules only. True also dials the VPN, false starts offline.
   autoConnect?: boolean
   port?: number
   auto: boolean
@@ -230,7 +230,6 @@ export function initial(mode: Mode): Config {
     providers,
     route: providers.map((p) => p.id),
     auto: demo,
-    ...(mode === 'monitor' && { autoConnect: false }),
     rules: demo
       ? examples.slice(0, 4).map(({ path }, i) => ({ id: i + 1, path, target: 'proxy', enabled: i !== 3 }))
       : [],

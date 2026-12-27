@@ -272,48 +272,7 @@ nav .dot {
 }
 .side-bottom {
   margin-top: auto;
-  padding-top: 42px;
-}
-.mode-btn {
-  border-top: 1px solid var(--line);
-  border-radius: 0;
-  text-align: left;
-  justify-content: flex-start;
-  width: 100%;
-  padding: 20px 6px 24px;
-  gap: 10px;
-  margin-top: 16px;
-}
-.mode-btn > span:nth-child(2) {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.mode-btn b {
-  font-weight: 560;
-  font-size: 12.5px;
-  white-space: nowrap;
-}
-.mode-btn small {
-  font-size: 11px;
-}
-.mode-btn > .lucide {
-  margin-left: auto;
-  color: var(--dim);
-}
-.mode-icon {
-  background: #222932;
-  border: 1px solid #303a45;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  color: #b5c3d6;
-}
-.mode-btn:hover b,
-.mode-btn:hover .mode-icon {
-  color: var(--accent);
+  padding-block: 28px 20px;
 }
 main {
   margin-left: var(--side-w);

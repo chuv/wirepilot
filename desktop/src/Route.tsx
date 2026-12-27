@@ -18,7 +18,7 @@ import {
   ListOrdered,
 } from 'lucide-react'
 import { hasNode } from './routing'
-import { CopyButton, Modal, Question, Switch } from './Forms'
+import { CopyButton, Modal, Question } from './Forms'
 import { Flag, NetworkMap } from './Art'
 
 interface Controls {
@@ -148,10 +148,8 @@ function FixedPort({ p, close }: { p: Pilot; close: () => void }) {
 
 interface HeroProps {
   p: Pilot
-  stop: () => void
-  confirm: () => void
 }
-function DesktopHero({ p, stop, confirm }: HeroProps) {
+function DesktopHero({ p }: HeroProps) {
   const [edit, setEdit] = useState(false)
   const { live, online, busy, current, port, delay, bridge, published, env } = p
   const backup = live && live.id !== p.config.route[0]
@@ -181,14 +179,14 @@ function DesktopHero({ p, stop, confirm }: HeroProps) {
         ? p.mac
           ? 'ProxyBridge · TCP/IPv4'
           : 'Активен'
-        : !p.interceptionEnabled
-          ? 'Выключен'
-          : !p.canIntercept
-            ? 'Нужны права администратора'
-            : env.conflict
-              ? 'Конфликт перехватчиков'
-              : !p.config.rules.some((r) => r.enabled && r.target === 'proxy')
-                ? 'Ожидает правила'
+        : !p.config.rules.some((r) => r.enabled && r.target === 'proxy')
+          ? 'Нет активных правил'
+          : !p.interceptionEnabled
+            ? 'Ждёт разрешения'
+            : !p.canIntercept
+              ? 'Нужны права администратора'
+              : p.conflict
+                ? 'Конфликт перехватчиков'
                 : !current || p.needsSource
                   ? 'Ожидает провайдера'
                   : busy
@@ -313,7 +311,7 @@ function DesktopHero({ p, stop, confirm }: HeroProps) {
               </small>
             )}
           </div>
-          <div className="link-switches">
+          <div className="link-status">
             <div>
               <Plug size={18} className={published ? 'on' : ''} />
               <div>
@@ -322,12 +320,6 @@ function DesktopHero({ p, stop, confirm }: HeroProps) {
                   {published ? 'HTTP и SOCKS5' : proxyState}
                 </small>
               </div>
-              <Switch
-                label="Локальный прокси"
-                value={p.proxyEnabled}
-                disabled={locked}
-                toggle={() => void p.toggleProxy()}
-              />
             </div>
             {p.hasInterception && (
               <div>
@@ -338,7 +330,7 @@ function DesktopHero({ p, stop, confirm }: HeroProps) {
                     className={
                       p.interceptionEnabled &&
                       bridge !== 'active' &&
-                      (env.conflict || !p.canIntercept || p.bridgeProblem)
+                      (p.conflict || !p.canIntercept || p.bridgeProblem)
                         ? 'warn'
                         : ''
                     }
@@ -346,27 +338,26 @@ function DesktopHero({ p, stop, confirm }: HeroProps) {
                     {interceptState}
                   </small>
                 </div>
-                <Switch
-                  label="Перехват приложений"
-                  value={p.interceptionEnabled}
-                  disabled={locked || (p.mac && !p.interceptionEnabled && !p.canApply)}
-                  toggle={() =>
-                    bridge === 'active'
-                      ? stop()
-                      : p.mac && !p.interceptionEnabled
-                        ? confirm()
-                        : void p.setInterception(!p.interceptionEnabled)
-                  }
-                />
               </div>
             )}
           </div>
         </div>
       </section>
+      {!p.proxyEnabled && (
+        <div className="notice">
+          <span>
+            В прошлой версии ты отключил локальный порт. Для HTTP и SOCKS5 разреши открывать его при
+            подключении.
+          </span>
+          <button className="secondary" disabled={locked} onClick={() => void p.openPort()}>
+            Разрешить
+          </button>
+        </div>
+      )}
       {p.proxyProblem && (
         <div className="notice warning proxy-error">
           <span>{p.proxyProblem}</span>
-          <button className="secondary" disabled={locked} onClick={() => void p.setProxy(p.proxyEnabled)}>
+          <button className="secondary" disabled={locked} onClick={() => void p.openPort()}>
             Повторить
           </button>
         </div>
@@ -376,8 +367,8 @@ function DesktopHero({ p, stop, confirm }: HeroProps) {
   )
 }
 
-export function Hero({ p, stop, confirm }: HeroProps) {
-  if (p.desktop) return <DesktopHero p={p} stop={stop} confirm={confirm} />
+export function Hero({ p }: HeroProps) {
+  if (p.desktop) return <DesktopHero p={p} />
   const { live, online, port, current, mode, delay, busy } = p
   const addr = '127.0.0.1:' + port
   const backup = live && live.id !== p.config.route[0]

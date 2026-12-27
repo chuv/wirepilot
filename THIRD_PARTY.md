@@ -21,7 +21,7 @@ WirePilot runs the transport engine in a separate process. WirePilot’s `deskto
 
 ## Application and user interface
 
-The two `Cargo.lock` files list Rust dependencies. `desktop/package-lock.json` lists UI dependencies. The UI build copies the notices for React, React DOM, Scheduler, Tauri API, Lucide, Inter, country-flag-icons, and world-atlas into both `notices.txt` and the offline demo. Third-party product names indicate compatibility.
+The two `Cargo.lock` files list Rust dependencies. The desktop importer decodes PNG images locally with [png](https://github.com/image-rs/image-png) and reads QR codes with [quircs](https://github.com/dignifiedquire/quircs). `desktop/package-lock.json` lists UI dependencies. The UI build copies the notices for React, React DOM, Scheduler, Tauri API, Lucide, Inter, country-flag-icons, and world-atlas into both `notices.txt` and the offline demo. Third-party product names indicate compatibility.
 
 ## Before distributing binaries
 

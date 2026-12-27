@@ -4,21 +4,10 @@ WirePilot routes selected apps through a proxy on Windows x64 and Macs with Appl
 
 ![WirePilot’s Russian-language dashboard showing two demo providers and four per-app routing rules](docs/overview.png)
 
-## Try the offline demo
-
-You only need Node.js 24 and npm. Run these commands from the repository root.
-
-```sh
-npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
-npm --prefix desktop run build
-```
-
-Open `desktop/dist-preview/WirePilot.html` in a browser. Reorder the providers, add an app rule, or simulate a failure of the primary server. The demo simulates all connections. Leave your real subscriptions and keys out of it.
-
 ## Features
 
 - **Local proxy.** HTTP CONNECT and SOCKS5 share a single port on `127.0.0.1`. WirePilot looks for a free port starting at 2316.
-- **Provider import.** Import subscriptions and server configurations for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, and TUIC. Supported options vary by protocol.
+- **Provider import.** Copy providers from installed apps, paste a link or open a configuration file or QR code. WirePilot supports VLESS, VMess, Trojan, Shadowsocks, Hysteria2, and TUIC. See [supported formats and limits](docs/import.md).
 - **Failover.** WirePilot checks the active connection over HTTPS. If it fails, WirePilot tries backup servers in order. You choose when to switch back to the primary server.
 - **Per-app routing.** The first enabled rule that matches an app determines whether its traffic goes through the proxy or follows the direct route.
 - **Optional VPN.** Control an existing Cisco Secure Client installation or use OpenConnect with a compatible VPN and a client certificate.
@@ -38,9 +27,15 @@ Verify the download before running it. Neither installer has an OS publisher sig
 
 Since 0.7.5 the Mac installer adds the original signed `/Applications/ProxyBridge.app` only if that path is free. Quit a running copy before enabling per-app rules. WirePilot starts it when needed. See [existing installations](docs/releases.md#proxybridge-on-macos) if your copy is incompatible.
 
-**Check the dashboard switches before importing a server.** WirePilot may connect as soon as you add the first available server. To use only the explicit proxy, turn off interception and enter the address shown on the dashboard in your app’s proxy settings.
+### Connecting and stopping
 
-Starting WirePilot at login and connecting automatically are separate settings. To quit completely, open the WirePilot menu from the Windows system tray or the macOS menu bar.
+**The first provider you add may connect immediately.** After a successful HTTPS check, WirePilot opens the local HTTP and SOCKS5 port. The dashboard shows its actual status. For explicit proxy use, enter the displayed address in your app and leave per-app proxy rules disabled.
+
+Enabling the first **Through proxy** rule starts interception when the route is ready. Disabling the last one releases interception and leaves the explicit proxy available. On macOS, approve ProxyBridge before the first use. Editing active Mac rules or changing the VPN may require a temporary release. During that gap new connections can go directly. WirePilot asks for confirmation and tries to restore the rules afterwards.
+
+By default, WirePilot reconnects to an available provider on launch. Starting at login and connecting the work VPN at launch are separate preferences. Earlier choices to start offline, keep the port closed or withhold permission for interception are respected until you change them.
+
+Pause providers to keep them out of the connection order across restarts. To stop the proxy and interception for the current session, use **Settings → End session**. This leaves your work VPN alone. To quit completely, open the WirePilot menu in the Windows system tray or macOS menu bar.
 
 ### Updates
 
@@ -59,13 +54,22 @@ The connection log shows connections and matching rules. Verify the actual netwo
 ## Data and network requests
 
 - **Updates.** The [updater](desktop/src-tauri/src/updates.rs) requests the signed manifest and installer from `github.com` over HTTPS and follows redirects to the release asset host. It uses system routes without an explicit proxy and requires no GitHub account or token.
-- **Subscriptions.** When you add or refresh a subscription, the [downloader](desktop/src-tauri/src/imports/download.rs) contacts the supplied URL over HTTPS using the operating system’s routes, without an explicit proxy. The request includes the WirePilot version. Latency checks may open a direct TCP connection to the provider’s server.
+- **Subscriptions.** When you confirm an uncached subscription or explicitly refresh a saved one, the [downloader](desktop/src-tauri/src/imports/download.rs) contacts the supplied URL over HTTPS using the operating system’s routes, without an explicit proxy. The request includes the WirePilot version. Latency checks may open a direct TCP connection to the provider’s server.
 - **Health checks.** On connection and roughly every two minutes while connected, WirePilot sends an [HTTPS HEAD request](desktop/src-tauri/src/health.rs) through the selected proxy to `www.gstatic.com/generate_204`. Some response errors trigger a second request to `www.microsoft.com`. Connection failures may trigger extra checks.
 - **Provider DNS.** In automatic mode, WirePilot first asks the system resolver for the provider server’s address. If an eligible hostname fails to resolve, WirePilot may retry through Cloudflare DNS over HTTPS (`1.1.1.1`) before connecting to the server. To disable this fallback, select the system resolver in the provider’s DNS settings. This setting does not control DNS lookups by other apps.
 - **Local storage.** Windows protects imported provider data with DPAPI. On macOS, the encryption keys are stored in Keychain. WirePilot stores interface settings and rules separately in WebView local storage. Copies of the app with the same identifier may share user data.
 - **Bug reports.** Configurations, connection logs, and screenshots can expose addresses, paths, and secrets. Use synthetic examples when reporting issues. See the [security policy](SECURITY.md).
 
 ## Development
+
+### Try the offline demo
+
+Run the following commands with Node.js 24 and npm, then open `desktop/dist-preview/WirePilot.html`. This standalone browser fixture uses synthetic data and simulates connections for UI tests. It has no access to the native provider store. The desktop app has no mode selector.
+
+```sh
+npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
+npm --prefix desktop run build
+```
 
 [Core and process management](src/) · [Interface](desktop/src/) · [Native Tauri code](desktop/src-tauri/src/) · [Transport](desktop/core/) · [OpenConnect](desktop/openconnect/) · [Testing and contributing](CONTRIBUTING.md) · [Releases](docs/releases.md)
 

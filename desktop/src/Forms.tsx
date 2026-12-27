@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, ChevronDown, Trash2, X, Waypoints, Plug, FileCode2 } from 'lucide-react'
 import { countries, nextId, providerError, kindLabels, countryName, dnsMode, AUTO_DNS_HINT } from './model'
 import type { Country, Provider, TargetKind } from './model'
@@ -7,6 +7,7 @@ import { problem, type Pilot } from './usePilot'
 
 type Close = { close: () => void }
 export function Modal({ title, children, close }: { title: string; children: ReactNode } & Close) {
+  const heading = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = dialog.current!
@@ -21,14 +22,14 @@ export function Modal({ title, children, close }: { title: string; children: Rea
         e.preventDefault()
         close()
       }}
-      aria-labelledby="modal-heading"
+      aria-labelledby={heading}
       onClick={(e) => {
         if (e.target === dialog.current) close()
       }}
     >
       <div className="dialog-core">
         <header>
-          <h2 id="modal-heading">{title}</h2>
+          <h2 id={heading}>{title}</h2>
           <button className="icon-btn" aria-label="Закрыть" onClick={close}>
             <X size={20} />
           </button>
@@ -233,10 +234,7 @@ export function ProviderForm({
             : 'Параметры сохранятся как план. Сетевые подключения здесь отключены.'}
       </p>
       {item && p.activeSource(item.id) && (
-        <p className="explain warn">
-          Для удаления выбери другого провайдера или отключи{' '}
-          {p.hasInterception ? 'прокси и перехват' : 'прокси'}.
-        </p>
+        <p className="explain warn">Для удаления выбери другого провайдера или поставь этого на паузу.</p>
       )}
       <form
         onSubmit={(e) => {

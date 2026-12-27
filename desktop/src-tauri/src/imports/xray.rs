@@ -84,6 +84,16 @@ fn tls(mut fields: Fields, reality: bool) -> Option<Value> {
     if let Some(fp) = fields.remove("fingerprint") {
         tls["utls"] = json!({"enabled":true,"fingerprint":fp});
     }
+    if let Some(certs) = fields.remove("certificates") {
+        let mut cert = one(certs)?;
+        if reality || cert.remove("usage")? != "verify" {
+            return None;
+        }
+        tls["certificate"] = cert.remove("certificate")?;
+        if !cert.is_empty() {
+            return None;
+        }
+    }
     if reality {
         if fields.remove("show").is_some_and(|v| v != false)
             || fields
@@ -142,8 +152,11 @@ fn stream(mut fields: Fields, out: &mut Value) -> Option<()> {
             }
             out["transport"] = json!({"type":"grpc","service_name":options.remove("serviceName").unwrap_or(json!(""))});
         }
-        "ws" | "httpupgrade" => {
+        "ws" | "httpupgrade" | "xhttp" => {
             let mut transport = json!({"type":network});
+            if network == "xhttp" {
+                transport["mode"] = options.remove("mode").unwrap_or(json!("auto"));
+            }
             if let Some(path) = options.remove("path") {
                 transport["path"] = path;
             }
