@@ -92,8 +92,9 @@ async function open(t, native = false, empty = false) {
           : { ...initial('monitor'), route: demo.route, providers: demo.providers },
       },
     )
-  await page.goto(pathToFileURL(resolve('dist-preview/WirePilot.html')).href)
+  await page.goto(pathToFileURL(resolve('dist-preview/WirePilot.html')).href, { timeout: 15000 })
   const button = (name) => page.getByRole('button', { name, exact: true })
+  await button('Приложения').waitFor({ state: 'attached', timeout: 15000 })
   await button('Приложения').click()
   await button('Импорт правил').click()
   const dialog = page.getByRole('dialog')

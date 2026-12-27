@@ -88,9 +88,10 @@ async function open(t) {
       },
     }
   })
-  await page.goto(pathToFileURL(resolve('dist-preview/WirePilot.html')).href)
+  await page.goto(pathToFileURL(resolve('dist-preview/WirePilot.html')).href, { timeout: 15000 })
   const button = (name) => page.getByRole('button', { name, exact: true })
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('wirepilot.v3.monitor')).providers)
+  await button('Провайдеры').waitFor({ state: 'attached', timeout: 15000 })
   await button('Провайдеры').click()
   await button('Сервер · Test').waitFor()
   return { page, button, saved }
