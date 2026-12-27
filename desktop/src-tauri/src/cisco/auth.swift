@@ -63,12 +63,14 @@ private final class IdentityPicker: NSObject {
         alert.buttons[0].isEnabled = sender.indexOfSelectedItem > 0
     }
 
-    func run(_ titles: [String]) -> Int32 {
-        alert.messageText = "Сертификат для OpenConnect"
-        alert.informativeText = "Выбери сертификат из Связки ключей. Перед именем указано начало отпечатка SHA-256."
-        alert.addButton(withTitle: "Выбрать").isEnabled = false
-        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
-        menu.addItem(withTitle: "Выбери сертификат…")
+    func run(_ titles: [String], russian: Bool) -> Int32 {
+        alert.messageText = russian ? "Сертификат для OpenConnect" : "OpenConnect certificate"
+        alert.informativeText = russian
+            ? "Выбери сертификат из Связки ключей. Перед именем указано начало отпечатка SHA-256."
+            : "Choose a certificate from Keychain. Each name is preceded by the start of its SHA-256 fingerprint."
+        alert.addButton(withTitle: russian ? "Выбрать" : "Select").isEnabled = false
+        alert.addButton(withTitle: russian ? "Отмена" : "Cancel").keyEquivalent = "\u{1b}"
+        menu.addItem(withTitle: russian ? "Выбери сертификат…" : "Choose a certificate…")
         menu.addItems(withTitles: titles)
         guard menu.numberOfItems == titles.count + 1 else { return -1 }
         menu.selectItem(at: 0)
@@ -83,14 +85,14 @@ private final class IdentityPicker: NSObject {
 }
 
 @_cdecl("wp_oc_pick_identity")
-public func wpOCPickIdentity(_ bytes: UnsafePointer<UInt8>, _ count: Int) -> Int32 {
+public func wpOCPickIdentity(_ bytes: UnsafePointer<UInt8>, _ count: Int, _ russian: Int32) -> Int32 {
     autoreleasepool {
         guard !Thread.isMainThread, (1...262144).contains(count),
               let titles = try? JSONDecoder().decode([String].self, from: Data(bytes: bytes, count: count)),
               (2...256).contains(titles.count) else { return -1 }
         return DispatchQueue.main.sync {
             // NSControl.target is weak. Keep it alive until the modal loop ends.
-            withExtendedLifetime(IdentityPicker()) { $0.run(titles) }
+            withExtendedLifetime(IdentityPicker()) { $0.run(titles, russian: russian == 1) }
         }
     }
 }

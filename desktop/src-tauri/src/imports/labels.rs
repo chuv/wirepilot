@@ -130,7 +130,8 @@ fn words(text: &str) -> String {
 }
 
 pub(super) fn node(index: usize, tag: &str) -> Node {
-    let fallback = || format!("Сервер {}", index + 1);
+    let server = crate::locale::text("Сервер", "Server");
+    let fallback = || format!("{server} {}", index + 1);
     let decoded = (tag.len() <= 512 && tag.contains('%'))
         .then(|| percent_encoding::percent_decode_str(tag).decode_utf8().ok())
         .flatten();
@@ -200,7 +201,7 @@ pub(super) fn node(index: usize, tag: &str) -> Node {
     let label = match (city, number) {
         (Some(c), Some(n)) => format!("{c} {n}"),
         (Some(c), None) => c.to_owned(),
-        (None, Some(n)) => format!("Сервер {n}"),
+        (None, Some(n)) => format!("{server} {n}"),
         _ => fallback(),
     };
     Node {

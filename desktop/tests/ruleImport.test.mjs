@@ -19,7 +19,11 @@ before(async () => {
 after(async () => await browser?.close())
 
 async function open(t, native = false, empty = false) {
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 700 } })
+  const page = await browser.newPage({
+    locale: 'ru-RU',
+    offline: true,
+    viewport: { width: 390, height: 700 },
+  })
   page.setDefaultTimeout(4500)
   let failures = 0
   page.on('pageerror', () => failures++)

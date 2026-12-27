@@ -32,7 +32,7 @@ mod live;
 mod tests;
 #[cfg(target_os = "macos")]
 pub(crate) use live::interception_available;
-pub use live::{Session, available, ping_node};
+pub use live::{Session, available, ping_node, probe_candidate};
 #[cfg(windows)]
 pub use live::{admin, conflict};
 

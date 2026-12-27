@@ -314,10 +314,22 @@ impl State {
         if self.ready.is_none() {
             return Err(STALE);
         }
+        let description = match crate::locale::current() {
+            crate::locale::Language::Ru => format!(
+                "Установить WirePilot {version}?\n\nWirePilot закроется и остановит прокси, перехват и встроенный VPN. Соединения могут прерваться. Заверши установку в системном мастере."
+            ),
+            crate::locale::Language::En => format!(
+                "Install WirePilot {version}?\n\nWirePilot will quit and stop the proxy, interception and built-in VPN. This may interrupt connections. Follow the prompts in the system installer."
+            ),
+        };
         let confirmed = rfd::MessageDialog::new()
-            .set_title("Обновление WirePilot")
-            .set_description(format!("Установить WirePilot {version}?\n\nWirePilot закроется и остановит прокси, перехват и встроенный VPN. Соединения могут прерваться. Заверши установку в системном мастере."))
-            .set_buttons(rfd::MessageButtons::OkCancel).show();
+            .set_title(crate::locale::text(
+                "Обновление WirePilot",
+                "WirePilot update",
+            ))
+            .set_description(description)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
         if confirmed != rfd::MessageDialogResult::Ok {
             return Err(CANCELLED);
         }

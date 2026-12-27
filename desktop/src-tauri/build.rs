@@ -46,6 +46,7 @@ fn mac_helpers() {
         "src/cisco/mac.swift",
         "src/cisco/auth.swift",
         "src/mac_system.swift",
+        "src/locale.swift",
     ] {
         println!("cargo:rerun-if-changed={path}");
         if std::path::Path::new(path).exists() {
@@ -71,6 +72,7 @@ fn mac_helpers() {
         "NetworkExtension",
         "SystemExtensions",
         "SystemConfiguration",
+        "UserNotifications",
     ] {
         println!("cargo:rustc-link-lib=framework={name}");
     }

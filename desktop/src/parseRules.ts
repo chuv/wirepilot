@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import { nextId, ruleError, type Config, type Mode, type Rule } from './model'
 
 // Keep only the application selectors. The source may also contain credentials.
@@ -34,20 +35,50 @@ export interface RuleSource {
   count: number | null
   modified?: number | null
 }
-const invalid = { reason: 'Неизвестный формат правила' }
-const filter = { reason: 'Есть ограничения по адресам, доменам или портам' }
-const action = { reason: 'Действие или цепочка прокси не поддерживается' }
-const wildcard = 'Нужно точное имя или полный путь к EXE без маски'
+const invalid = {
+  get reason() {
+    return t('Неизвестный формат правила')
+  },
+}
+const filter = {
+  get reason() {
+    return t('Есть ограничения по адресам, доменам или портам')
+  },
+}
+const action = {
+  get reason() {
+    return t('Действие или цепочка прокси не поддерживается')
+  },
+}
+const wildcard = () => t('Нужно точное имя или полный путь к EXE без маски')
 const errors = {
-  invalid: invalid.reason,
-  target: filter.reason,
-  action: action.reason,
-  wildcard,
-  localhost: 'Проксирование локальных адресов не поддерживается',
-  protocol: 'Нужен TCP или TCP и UDP вместе',
-  unresolved: 'Не удалось однозначно определить приложение на этом Mac',
-  default: 'Правило по умолчанию',
-  loopback: 'Исключение для этого компьютера',
+  get invalid() {
+    return invalid.reason
+  },
+  get target() {
+    return filter.reason
+  },
+  get action() {
+    return action.reason
+  },
+  get wildcard() {
+    return wildcard()
+  },
+  get localhost() {
+    return t('Проксирование локальных адресов не поддерживается')
+  },
+  get protocol() {
+    return t('Нужен TCP или TCP и UDP вместе')
+  },
+  get unresolved() {
+    return t('Не удалось однозначно определить приложение на этом Mac')
+  },
+  get default() {
+    return t('Правило по умолчанию')
+  },
+  get loopback() {
+    return t('Исключение для этого компьютера')
+  },
 }
 export interface DetectedRules {
   client: RulePreview['source']
@@ -186,8 +217,8 @@ export function previewDetected(data: DetectedRules, config: Config, mode: Mode,
   const messages = mac
     ? {
         ...errors,
-        wildcard: 'Нужен точный путь, имя процесса или идентификатор приложения без масок',
-        protocol: 'Этот протокол не поддерживается для выбранного прокси',
+        wildcard: t('Нужен точный путь, имя процесса или идентификатор приложения без масок'),
+        protocol: t('Этот протокол не поддерживается для выбранного прокси'),
       }
     : errors
   return buildPreview(
@@ -233,13 +264,13 @@ function buildPreview(
     inputCount += apps.length
     if (inputCount > 512) throw Error()
     // A delimiter inside quotes must not create an unrelated basename rule.
-    if (!apps.length || apps.some((s) => s.includes('"') && !/^"[^"]+"$/.test(s))) return skip(wildcard)
+    if (!apps.length || apps.some((s) => s.includes('"') && !/^"[^"]+"$/.test(s))) return skip(wildcard())
     if (row.partial)
-      skip(row.partial === 'unresolved' ? errors.unresolved : 'Часть имён задана маской', !row.enabled)
+      skip(row.partial === 'unresolved' ? errors.unresolved : t('Часть имён задана маской'), !row.enabled)
     for (const app of apps) {
       const path = app.replace(/^"([^"]+)"$/, '$1')
       if (!mac && !/^(?:[a-z]:\\)?[\p{L}\d +()._\\-]+\.exe$/iu.test(path)) {
-        skip(wildcard, !row.enabled)
+        skip(wildcard(), !row.enabled)
         continue
       }
       if (
@@ -251,7 +282,7 @@ function buildPreview(
         const alreadyRouted = config.rules.some(
           (r) => r.match === 'contains' || r.path.split('\\').at(-1)?.toLowerCase() === path.toLowerCase(),
         )
-        skip('Служебное приложение', !row.enabled || (independentNames && row.direct && !alreadyRouted))
+        skip(t('Служебное приложение'), !row.enabled || (independentNames && row.direct && !alreadyRouted))
         continue
       }
       const rule: Rule = {
@@ -263,7 +294,7 @@ function buildPreview(
         target: row.direct ? 'direct' : 'proxy',
       }
       if (mac && /(?:^|\/)(?:Proxifier\.app|Proxifier)(?:\/|$)/i.test(path)) {
-        skip('Служебное приложение', !row.enabled)
+        skip(t('Служебное приложение'), !row.enabled)
         continue
       }
       const same = config.rules.some(
@@ -275,23 +306,23 @@ function buildPreview(
           r.protocol === rule.protocol,
       )
       if (same) {
-        skip('Такое правило уже есть.', true)
+        skip(t('Такое правило уже есть.'), true)
         continue
       }
       if (independentNames || mac) {
         const earlier = rules.find((r) => r.path.toLowerCase() === path.toLowerCase())
         if (earlier && earlier.protocol === rule.protocol && earlier.enabled === rule.enabled) {
-          if (earlier.target === rule.target) skip('Повторяющееся правило', true)
+          if (earlier.target === rule.target) skip(t('Повторяющееся правило'), true)
           else {
             conflicts.add(earlier.id)
-            skip('Для приложения указаны разные выходы. Выбери один в окне импорта.', true)
+            skip(t('Для приложения указаны разные выходы. Выбери один в окне импорта.'), true)
           }
           continue
         }
       }
       const reason = ruleError(rule, [...config.rules, ...rules], mode, mac)
       if (reason) skip(reason, !row.enabled)
-      else if (next >= 0xffff_ffff) skip('Закончились номера правил')
+      else if (next >= 0xffff_ffff) skip(t('Закончились номера правил'))
       else {
         rules.push(rule)
         next++

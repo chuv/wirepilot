@@ -1,3 +1,4 @@
+import { t, quote } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import {
@@ -16,7 +17,7 @@ import { quota, type Stored } from './ConfigEditor'
 import {
   kindLabels,
   nextId,
-  AUTO_DNS_HINT,
+  autoDnsHint,
   dnsMode,
   serverCount,
   type Provider,
@@ -86,7 +87,9 @@ const samples: Source[] = [
     id: 'demo1',
     kind: 'config',
     provider: 'Hiddify 1',
-    title: 'Пример сервера',
+    get title() {
+      return t('Пример сервера')
+    },
     servers: 1,
     active: true,
     origin: 'a'.repeat(64),
@@ -95,7 +98,9 @@ const samples: Source[] = [
     id: 'demo2',
     kind: 'subscription',
     provider: 'Hiddify 2',
-    title: 'Демо 1',
+    get title() {
+      return t('Демо 1')
+    },
     servers: 50,
     origin: 'b'.repeat(64),
   },
@@ -141,7 +146,11 @@ export function ProviderImport({ pilot: p, close }: Props) {
   const busy = activity !== undefined
   const [error, setError] = useState('')
   const demo = !p.env.native
-  const searchLabel = p.mac ? 'Из приложений' : demo ? 'Найти на компьютере · демо' : 'Найти на компьютере'
+  const searchLabel = p.mac
+    ? t('Из приложений')
+    : demo
+      ? t('Найти на компьютере · демо')
+      : t('Найти на компьютере')
   const { providers } = p.config
   const first = p.desktop && !providers.some((x) => x.servers)
   const [picked, setPicked] = useState<string[]>([])
@@ -191,7 +200,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
     setLink('')
     if (input.size > MAX_SOURCE || input.size === 0) {
       chooseFile(undefined)
-      setError('Выбери непустой файл до 2 МБ.')
+      setError(t('Выбери непустой файл до 2 МБ.'))
       return
     }
     chooseFile(input)
@@ -229,9 +238,9 @@ export function ProviderImport({ pilot: p, close }: Props) {
     if (!p.mac && old && !/^Hiddify \d+$/i.test(old.source)) return old.source
     if (src) return sourceApp(src)
     if (kind === 'subscription') return 'HTTPS'
-    if (from === 'link' && pickedFile && isPng(pickedFile)) return 'QR-код'
-    if (from === 'link' && pickedFile instanceof File) return 'Из файла'
-    return from === 'clipboard' || pickedFile ? 'Из буфера' : 'По ссылке'
+    if (from === 'link' && pickedFile && isPng(pickedFile)) return t('QR-код')
+    if (from === 'link' && pickedFile instanceof File) return t('Из файла')
+    return from === 'clipboard' || pickedFile ? t('Из буфера') : t('По ссылке')
   }
   async function add(from: Input | 'found') {
     if (busy || (from === 'found' ? !selected.length || over : full)) return
@@ -329,22 +338,22 @@ export function ProviderImport({ pilot: p, close }: Props) {
       setError(
         (await cleanup(created))
           ? problem(e)
-          : 'План не записан. Не удалось убрать временную зашифрованную копию.',
+          : t('План не записан. Не удалось убрать временную зашифрованную копию.'),
       )
       setActivity(undefined)
       return
     }
     const removed = await cleanup(replaced)
-    if (!removed) p.notify('Провайдеры обновлены. Не удалось удалить старую зашифрованную копию.', true)
-    else if (skipped) p.notify('Импорт завершён. Пропущено серверов — ' + skipped, true)
+    if (!removed) p.notify(t('Провайдеры обновлены. Не удалось удалить старую зашифрованную копию.'), true)
+    else if (skipped) p.notify(t('Импорт завершён. Пропущено серверов —') + ' ' + skipped, true)
     else if (reset)
-      p.notify('Прежний сервер не найден. Проверь выбор сервера у обновлённых провайдеров.', true)
+      p.notify(t('Прежний сервер не найден. Проверь выбор сервера у обновлённых провайдеров.'), true)
     else if (p.desktop && from !== 'found' && !next[next.length - 1].servers)
-      p.notify('Ссылка сохранена. Обнови подписку в конфигурации провайдера.')
+      p.notify(t('Ссылка сохранена. Обнови подписку в конфигурации провайдера.'))
     else if (from === 'found') {
-      const apps = [...new Set(selected.map(sourceApp))].join(' и ')
-      p.notify('Импортировано из ' + apps + ' · ' + selected.length)
-    } else p.notify('Провайдер добавлен')
+      const apps = [...new Set(selected.map(sourceApp))].join(' ' + t('и') + ' ')
+      p.notify(t('Импортировано из') + ' ' + apps + ' · ' + selected.length)
+    } else p.notify(t('Провайдер добавлен'))
     close()
   }
   if (manual) return <ProviderForm pilot={p} close={close} back={() => setManual(false)} />
@@ -352,24 +361,25 @@ export function ProviderImport({ pilot: p, close }: Props) {
     if (!busy) close()
   }
   const startup = first && (
-    <small className="warn">При первом импорте прокси может запуститься автоматически.</small>
+    <small className="warn">{t('При первом импорте прокси может запуститься автоматически.')}</small>
   )
   const copyHint = !demo && (
     <small>
-      WirePilot создаст независимую копию и сохранит ссылку для обновления подписки. Изменения в другом
-      приложении на копию не повлияют.
+      {t(
+        'WirePilot создаст независимую копию и сохранит ссылку для обновления подписки. Изменения в другом приложении на копию не повлияют.',
+      )}
     </small>
   )
   const search = (
     <div className="source-search">
       <button type="button" className="secondary" disabled={busy} onClick={() => void find()}>
         <MonitorDown size={16} />
-        {activity === 'find' ? 'Ищу провайдеров…' : sources ? 'Повторить поиск' : searchLabel}
+        {activity === 'find' ? t('Ищу провайдеров…') : sources ? t('Повторить поиск') : searchLabel}
       </button>
       {!demo && (
         <button type="button" className="secondary" disabled={busy} onClick={() => void find(true)}>
           <FolderOpen size={16} />
-          {activity === 'folder' ? 'Читаю папку…' : 'Выбрать папку'}
+          {activity === 'folder' ? t('Читаю папку…') : t('Выбрать папку')}
         </button>
       )}
     </div>
@@ -378,7 +388,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
     const { value, from } = preview
     const download = linkOnly(value)
     return (
-      <Modal key="review" title={download ? 'Загрузить подписку?' : 'Проверь импорт'} close={dismiss}>
+      <Modal key="review" title={download ? t('Загрузить подписку?') : t('Проверь импорт')} close={dismiss}>
         <form
           className="source-review"
           aria-busy={busy}
@@ -392,32 +402,36 @@ export function ProviderImport({ pilot: p, close }: Props) {
             <div>
               <b>
                 {value.title ||
-                  (download && from === 'clipboard' ? 'Подписка из буфера' : kindLabels[value.kind])}
+                  (download && from === 'clipboard' ? t('Подписка из буфера') : kindLabels[value.kind])}
               </b>
-              <small>{download ? 'HTTPS · адрес скрыт' : serverCount(value.servers ?? 0)}</small>
+              <small>{download ? t('HTTPS · адрес скрыт') : serverCount(value.servers ?? 0)}</small>
             </div>
           </div>
           {value.tunnel && (
             <p>
-              {value.tunnel} будет работать только для выбранных приложений и клиентов локального прокси.
-              Системные маршруты и DNS сохранятся. Для имён, переданных прокси, используется DNS внутри
-              туннеля. Если DNS не задан, WirePilot использует Cloudflare через туннель, когда это разрешено
-              AllowedIPs.
+              {value.tunnel}
+              {' ' +
+                t(
+                  'будет работать только для выбранных приложений и клиентов локального прокси. Системные маршруты и DNS сохранятся. Для имён, переданных прокси, используется DNS внутри туннеля. Если DNS не задан, WirePilot использует Cloudflare через туннель, когда это разрешено AllowedIPs.',
+                )}
             </p>
           )}
           {!!value.skipped && (
             <small className="warn">
-              Пропущено серверов — {value.skipped}. Добавятся только совместимые.
+              {t('Пропущено серверов —') + ' '}
+              {value.skipped}
+              {t('. Добавятся только совместимые.')}
             </small>
           )}
           {download && (
             <p>
-              WirePilot загрузит совместимые серверы и сохранит ссылку для обновлений. Провайдер может учесть
-              устройство уже при первой загрузке.
+              {t(
+                'WirePilot загрузит совместимые серверы и сохранит ссылку для обновлений. Провайдер может учесть устройство уже при первой загрузке.',
+              )}
             </p>
           )}
           {startup}
-          {p.desktop && <small>{AUTO_DNS_HINT}</small>}
+          {p.desktop && <small>{autoDnsHint()}</small>}
           <footer>
             <button
               type="button"
@@ -428,10 +442,10 @@ export function ProviderImport({ pilot: p, close }: Props) {
                 setPreview(undefined)
               }}
             >
-              Назад
+              {t('Назад')}
             </button>
             <button type="submit" className="primary" disabled={busy}>
-              {busy ? 'Добавляю…' : download ? 'Скачать и добавить' : 'Импортировать'}
+              {busy ? t('Добавляю…') : download ? t('Скачать и добавить') : t('Импортировать')}
             </button>
           </footer>
         </form>
@@ -440,7 +454,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
   }
   if (sources)
     return (
-      <Modal key="sources" title="Импорт из приложений" close={dismiss}>
+      <Modal key="sources" title={t('Импорт из приложений')} close={dismiss}>
         <form
           className="found-profiles"
           aria-busy={busy}
@@ -458,7 +472,10 @@ export function ProviderImport({ pilot: p, close }: Props) {
           {sources.length ? (
             <>
               <div className="picker-heading">
-                <strong>Найдено · {sources.length}</strong>
+                <strong>
+                  {t('Найдено ·') + ' '}
+                  {sources.length}
+                </strong>
                 <button
                   type="button"
                   className="text-btn"
@@ -467,7 +484,9 @@ export function ProviderImport({ pilot: p, close }: Props) {
                     setPicked(selected.length === eligible.length ? [] : eligible.map((s) => s.id))
                   }
                 >
-                  {eligible.length && selected.length === eligible.length ? 'Снять выбор' : 'Выбрать все'}
+                  {eligible.length && selected.length === eligible.length
+                    ? t('Снять выбор')
+                    : t('Выбрать все')}
                 </button>
               </div>
               <div className="source-list">
@@ -486,23 +505,37 @@ export function ProviderImport({ pilot: p, close }: Props) {
                       <span className="names">
                         <b>{s.title ?? s.provider}</b>
                         <small>
-                          {kindLabels[s.kind]} · {s.servers ? serverCount(s.servers) : 'только ссылка'}
-                          {s.active && ' · выбран в ' + sourceApp(s)}
+                          {kindLabels[s.kind]} · {s.servers ? serverCount(s.servers) : t('только ссылка')}
+                          {s.active && ' ' + t('· выбран в') + ' ' + sourceApp(s)}
                         </small>
-                        {s.tunnel && <small>{s.tunnel} · через локальный прокси</small>}
-                        {!!s.skipped && <small className="warn">Пропущено серверов — {s.skipped}</small>}
+                        {s.tunnel && (
+                          <small>
+                            {s.tunnel}
+                            {' ' + t('· через локальный прокси')}
+                          </small>
+                        )}
+                        {!!s.skipped && (
+                          <small className="warn">
+                            {t('Пропущено серверов —') + ' '}
+                            {s.skipped}
+                          </small>
+                        )}
                         {connected(s) ? (
                           <small className="warn">
-                            Для обновления поставь провайдера на паузу или выбери другого.
+                            {t('Для обновления поставь провайдера на паузу или выбери другого.')}
                           </small>
                         ) : (
-                          old && <small>Обновить «{old.title}»</small>
+                          old && (
+                            <small>
+                              {t('Обновить')} {quote(old.title)}
+                            </small>
+                          )
                         )}
                       </span>
                       <span className="source-origin">
                         {s.title && <small>{sourceApp(s)}</small>}
                         {s === primary && selected.length > 1 && (
-                          <small className="source-primary">Основной</small>
+                          <small className="source-primary">{t('Основной')}</small>
                         )}
                       </span>
                     </label>
@@ -511,22 +544,23 @@ export function ProviderImport({ pilot: p, close }: Props) {
               </div>
               {selected.some(linkOnly) && (
                 <small className="warn">
-                  Для записей «только ссылка» WirePilot загрузит подписки при импорте.
+                  {t('Для записей «только ссылка» WirePilot загрузит подписки при импорте.')}
                 </small>
               )}
-              {demo ? <small>Пример импорта без доступа к данным приложений.</small> : copyHint}
+              {demo ? <small>{t('Пример импорта без доступа к данным приложений.')}</small> : copyHint}
               {startup}
               {p.desktop && selected.some((s) => dnsMode(existing(s) ?? {}) === 'auto') && (
-                <small>{AUTO_DNS_HINT}</small>
+                <small>{autoDnsHint()}</small>
               )}
             </>
           ) : (
             <p className="explain">
-              Не нашёл совместимых записей. Укажи папку с данными приложения или вернись назад, чтобы вставить
-              ссылку или открыть файл.
+              {t(
+                'Не нашёл совместимых записей. Укажи папку с данными приложения или вернись назад, чтобы вставить ссылку или открыть файл.',
+              )}
             </p>
           )}
-          {over && <p role="alert">Можно сохранить до 16 провайдеров. Сними лишние отметки.</p>}
+          {over && <p role="alert">{t('Можно сохранить до 16 провайдеров. Сними лишние отметки.')}</p>}
           {error && <p role="alert">{error}</p>}
           <footer>
             <button
@@ -538,17 +572,17 @@ export function ProviderImport({ pilot: p, close }: Props) {
                 setError('')
               }}
             >
-              Назад
+              {t('Назад')}
             </button>
             <button className="primary" type="submit" disabled={busy || over || !selected.length}>
-              {activity === 'found' ? 'Импортирую серверы…' : 'Импортировать · ' + selected.length}
+              {activity === 'found' ? t('Импортирую серверы…') : t('Импортировать ·') + ' ' + selected.length}
             </button>
           </footer>
         </form>
       </Modal>
     )
   return (
-    <Modal key="input" title="Добавить провайдера" close={dismiss}>
+    <Modal key="input" title={t('Добавить провайдера')} close={dismiss}>
       <form
         className="quick-profile"
         aria-busy={busy}
@@ -562,18 +596,18 @@ export function ProviderImport({ pilot: p, close }: Props) {
           <label htmlFor="source-link">
             {pickedFile
               ? isPng(pickedFile)
-                ? 'QR-код'
+                ? t('QR-код')
                 : pickedFile instanceof File
-                  ? 'Конфигурация из файла'
-                  : 'Вставленная конфигурация'
-              : 'Ссылка на подписку или сервер'}
+                  ? t('Конфигурация из файла')
+                  : t('Вставленная конфигурация')
+              : t('Ссылка на подписку или сервер')}
           </label>
           {!demo && (
             <>
               <input
                 ref={file}
                 type="file"
-                aria-label="Файл конфигурации"
+                aria-label={t('Файл конфигурации')}
                 hidden
                 accept=".json,.yaml,.yml,.txt,.conf,.vpn,.zip,.ovpn,.png"
                 disabled={busy || full}
@@ -594,7 +628,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
                 }}
               >
                 <FileUp size={16} />
-                {pickedFile ? 'Очистить' : 'Открыть файл'}
+                {pickedFile ? t('Очистить') : t('Открыть файл')}
               </button>
             </>
           )}
@@ -605,15 +639,15 @@ export function ProviderImport({ pilot: p, close }: Props) {
             id="source-link"
             ref={scrubOnDetach}
             data-focus
-            aria-label="Ссылка на подписку или сервер"
+            aria-label={t('Ссылка на подписку или сервер')}
             type="text"
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
             placeholder={
               pickedFile
-                ? 'Готово к импорту · ' + Math.ceil(pickedFile.size / 1024) + ' КБ'
-                : 'https://… или ссылка на сервер'
+                ? t('Готово к импорту ·') + ' ' + Math.ceil(pickedFile.size / 1024) + (' ' + t('КБ'))
+                : t('https://… или ссылка на сервер')
             }
             value={pickedFile ? '' : link}
             disabled={busy || full}
@@ -629,7 +663,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
                 if (!demo) pick(new Blob([text]))
                 else {
                   setLink('')
-                  setError('Вставь одну ссылку за раз.')
+                  setError(t('Вставь одну ссылку за раз.'))
                 }
               }
             }}
@@ -648,43 +682,46 @@ export function ProviderImport({ pilot: p, close }: Props) {
             onClick={() => void add('clipboard')}
           >
             <ClipboardPaste size={16} />
-            {activity === 'clipboard' ? 'Читаю…' : 'Добавить из буфера'}
+            {activity === 'clipboard' ? t('Читаю…') : t('Добавить из буфера')}
           </button>
           <button
             className={link || pickedFile ? 'primary' : 'secondary'}
             type="submit"
             disabled={full || busy || (!link.trim() && !pickedFile)}
           >
-            {activity === 'link' ? 'Добавляю…' : 'Добавить'}
+            {activity === 'link' ? t('Добавляю…') : t('Добавить')}
           </button>
         </div>
         {error && <p role="alert">{error}</p>}
         {demo ? (
-          <small>В автономном примере используй тестовую ссылку. Соединения имитируются.</small>
+          <small>{t('В автономном примере используй тестовую ссылку. Соединения имитируются.')}</small>
         ) : (
           <details>
-            <summary>WireGuard, AmneziaVPN и другие форматы</summary>
+            <summary>{t('WireGuard, AmneziaVPN и другие форматы')}</summary>
             <small>
-              Ссылки Happ, INCY, v2RayTun, Hiddify, Clash и Outline, подписки по HTTPS. VLESS, VMess, Trojan,
-              Shadowsocks, Hysteria2 и TUIC.
+              {t(
+                'Ссылки Happ, INCY, v2RayTun, Hiddify, Clash и Outline, подписки по HTTPS. VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и TUIC.',
+              )}
             </small>
             <small>
-              WireGuard и AmneziaWG — .conf с одним [Peer], ZIP с такими файлами или QR-код. Для AmneziaVPN
-              вставь клиентскую ссылку vpn:// или выбери экспорт .vpn. Доступ администратора не нужен.
+              {t(
+                'WireGuard и AmneziaWG — .conf с одним [Peer], ZIP с такими файлами или QR-код. Для AmneziaVPN вставь клиентскую ссылку vpn:// или выбери экспорт .vpn. Доступ администратора не нужен.',
+              )}
             </small>
             <small>
-              Файлы до 2 МБ — JSON (Xray, sing-box), Clash YAML, список ссылок, Base64 или один QR-код в PNG
-              до 2048 × 2048.
+              {t(
+                'Файлы до 2 МБ — JSON (Xray, sing-box), Clash YAML, список ссылок, Base64 или один QR-код в PNG до 2048 × 2048.',
+              )}
             </small>
           </details>
         )}
         <div className="import-options">
           {!demo && (
             <small>
-              <b>Установленные приложения</b>
+              <b>{t('Установленные приложения')}</b>
               {p.mac
-                ? 'Hiddify, v2rayN, Clash Verge Rev и V2rayU. macOS может запросить доступ к их данным.'
-                : 'Hiddify, v2rayN и Clash Verge Rev'}
+                ? t('Hiddify, v2rayN, Clash Verge Rev и V2rayU. macOS может запросить доступ к их данным.')
+                : t('Hiddify, v2rayN и Clash Verge Rev')}
             </small>
           )}
           {search}
@@ -697,13 +734,13 @@ export function ProviderImport({ pilot: p, close }: Props) {
               onClick={() => setManual(true)}
             >
               <SlidersHorizontal size={16} />
-              Вручную
+              {t('Вручную')}
             </button>
           )}
         </div>
         {startup}
-        {p.desktop && <small>{AUTO_DNS_HINT}</small>}
-        {full && <small>Достигнут лимит в 16 провайдеров. Можно обновить ранее добавленных.</small>}
+        {p.desktop && <small>{autoDnsHint()}</small>}
+        {full && <small>{t('Достигнут лимит в 16 провайдеров. Можно обновить ранее добавленных.')}</small>}
       </form>
     </Modal>
   )

@@ -16,8 +16,8 @@ before(async () => {
 })
 after(async () => await browser?.close())
 
-async function open(t, fake = false, appOrigin = false) {
-  const page = await browser.newPage({ offline: true, viewport: { width: 1220, height: 850 } })
+async function open(t, fake = false, appOrigin = false, locale = 'ru-RU') {
+  const page = await browser.newPage({ locale, offline: true, viewport: { width: 1220, height: 850 } })
   page.setDefaultTimeout(2800)
   const errors = []
   // Storage persistence for file: documents varies between browsers. Give
@@ -59,7 +59,7 @@ async function open(t, fake = false, appOrigin = false) {
   const button = (n) => role('button', n)
   const toggle = (n) => role('switch', n)
   const dialog = page.getByRole('dialog')
-  await button('Обзор').waitFor({ state: 'attached', timeout: 15000 })
+  await page.locator('aside .brand').waitFor({ state: 'attached', timeout: 15000 })
   return { page, button, toggle, dialog }
 }
 
@@ -114,6 +114,26 @@ async function desktopWindow(t, options = {}) {
       localStorage.setItem('wirepilot.v3.monitor', JSON.stringify(config))
     window.isTauri = true
     window.calls = []
+    window.languages = []
+    window.changes = []
+    window.trials = []
+    if (settings.controlledChecks) {
+      let now = Date.now()
+      Date.now = () => now
+      window.advance = () => {
+        now += 120000
+      }
+      const { setInterval, clearInterval } = window
+      window.setInterval = (callback, ms, ...args) => {
+        if (ms !== 120000) return setInterval(callback, ms, ...args)
+        window.healthTimer = callback
+        return 2147483640
+      }
+      window.clearInterval = (id) => {
+        if (id === 2147483640) window.healthTimer = undefined
+        else clearInterval(id)
+      }
+    }
     if (settings.updater) {
       window.updateCalls = []
       window.updateOffer = settings.updater.offer ?? null
@@ -208,6 +228,7 @@ async function desktopWindow(t, options = {}) {
         if (op === 'environment')
           return {
             core: !settings.bad,
+            language: settings.systemLanguage,
             admin: !settings.user,
             cisco: settings.ciscoInstalled ?? true,
             live: true,
@@ -365,6 +386,18 @@ async function desktopWindow(t, options = {}) {
             servers: 2,
             origin: 'a'.repeat(64),
           }
+        }
+        if (op === 'set_language') {
+          window.languages.push(args.language)
+          return
+        }
+        if (op === 'notify_route_change') {
+          window.changes.push(args)
+          throw 'permission_denied'
+        }
+        if (op === 'probe_candidate') {
+          window.trials.push(args)
+          return { method: 'https', ms: 22 }
         }
         if (op === 'choose_rule_file') return settings.ruleFile ?? null
         if (op === 'discover_rules') return settings.ruleSources ?? []
@@ -3746,3 +3779,154 @@ test('Windows proposes an address without opening the proxy, reacts to a conflic
   assert.equal(await page.evaluate(() => window.calls.includes('core_request')), false)
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /2317|2318/)
 })
+
+test('startup follows the system language and uses English for unsupported locales', async (t) => {
+  for (const [locale, expected] of [
+    ['ru-KZ', 'ru'],
+    ['en-GB', 'en'],
+    ['de-DE', 'en'],
+  ]) {
+    const { page, button } = await open(t, false, true, locale)
+    assert.equal(await page.locator('html').getAttribute('lang'), expected)
+    await button(expected === 'ru' ? 'Настройки' : 'Settings').click()
+    assert.equal(await page.locator('#language').inputValue(), expected)
+    assert.equal(await page.evaluate(() => localStorage.getItem('wirepilot.language')), null)
+  }
+})
+
+test('changing the app language re-renders the demo, including menus, rules, and plurals', async (t) => {
+  const { page, button, dialog } = await open(t, false, true)
+  await button('Настройки').click()
+  await page.getByLabel('Язык интерфейса').selectOption('en')
+  const checkEnglish = async () => {
+    assert.equal(await page.locator('html').getAttribute('lang'), 'en')
+    const visible = await page.evaluate(() =>
+      [
+        document.body.innerText,
+        ...[...document.querySelectorAll('[title],[aria-label],[placeholder]')].flatMap((e) =>
+          ['title', 'aria-label', 'placeholder'].map((k) => e.getAttribute(k)),
+        ),
+      ].join(' '),
+    )
+    assert.doesNotMatch(visible.replaceAll('Русский', ''), /[а-яё]/i)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  }
+  for (const name of ['Overview', 'Applications', 'Providers', 'Cisco VPN', 'Log', 'Settings']) {
+    await button(name).click()
+    await checkEnglish()
+  }
+  await button('Providers').click()
+  assert.match(await page.locator('main').innerText(), /50 servers/)
+  await button('Add provider').click()
+  await dialog.waitFor()
+  await checkEnglish()
+  await button('Close').click()
+  await button('Applications').click()
+  await button('Import rules').click()
+  await button('Find on this computer').click()
+  await checkEnglish()
+  await page.reload()
+  await button('Overview').waitFor()
+  await checkEnglish()
+  await button('Settings').click()
+  await page.getByLabel('Language', { exact: true }).selectOption('ru')
+  await button('Обзор').click()
+  await page.getByText('Демо 1', { exact: true }).first().waitFor()
+})
+
+test('a language override survives reload without restarting the current desktop route', async (t) => {
+  const { page, button, calls, state, activate } = await desktopWindow(t, { systemLanguage: 'ru' })
+  await activate()
+  const plan = await state()
+  const before = await calls()
+  await button('Настройки').click()
+  await page.locator('#language').selectOption('en')
+  await button('Overview').click()
+  await page.locator('.hero-top').filter({ hasText: 'Connected' }).waitFor()
+  assert.deepEqual(await state(), plan)
+  assert.deepEqual(await calls(), before)
+  assert.deepEqual(await page.evaluate(() => window.languages), ['en'])
+  await page.reload()
+  await button('Overview').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.languages), ['en'])
+  await button('Settings').click()
+  assert.equal(await page.getByLabel('Language', { exact: true }).inputValue(), 'en')
+})
+
+for (const mac of [false, true])
+  test('verified failback keeps priority, port, and cooldown on ' + (mac ? 'Mac' : 'Windows'), async (t) => {
+    const { page, button, activate, toggle, calls, state } = await desktopWindow(t, {
+      confirmed: true,
+      controlledChecks: true,
+      mac: mac ? { interception: true } : null,
+      plan: { interceptionEnabled: false },
+    })
+    await activate()
+    const initial = await state()
+    const changes = () => page.evaluate(() => window.changes)
+    const trials = () => page.evaluate(() => window.trials)
+    const tick = async (failure = false) => {
+      await page.waitForFunction(() => !!window.healthTimer)
+      await page.evaluate((fail) => {
+        const timer = window.healthTimer
+        window.advance()
+        if (fail) window.probes.push('probe_timeout')
+        const count = window.calls.length
+        timer()
+        return new Promise((resolve, reject) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() =>
+              window.calls.length > count ? resolve() : reject(new Error('missed health check')),
+            ),
+          ),
+        )
+      }, failure)
+      await page.waitForFunction(() => !!window.healthTimer)
+    }
+    await tick(true)
+    await page.getByText('Работает резерв').waitFor()
+    assert.deepEqual(await changes(), [{ recovered: false }])
+    await tick()
+    await tick()
+    assert.equal((await trials()).length, 2)
+    assert.equal((await calls()).filter((c) => c.op === 'replace').length, 1)
+    await button('Настройки').click()
+    const setting = toggle('Возврат к приоритетному провайдеру')
+    assert.ok(await setting.isChecked())
+    await setting.click()
+    await tick()
+    assert.equal((await trials()).length, 2)
+    assert.equal((await state()).autoReturn, false)
+    await setting.click()
+    await button('Обзор').click()
+    await tick()
+    assert.equal((await changes()).length, 1)
+    await tick()
+    await page.evaluate(() => window.preflight.push('candidate_timeout'))
+    await tick()
+    await page.getByText('Работает резерв').waitFor()
+    assert.equal((await changes()).length, 1)
+    for (let i = 0; i < 3; i++) await tick()
+    await page.waitForFunction(() => window.changes.length === 2)
+    assert.deepEqual(await changes(), [{ recovered: false }, { recovered: true }])
+    assert.deepEqual((await state()).route, initial.route)
+    assert.equal((await calls()).filter((c) => c.op === 'publish').length, 1)
+    assert.ok(
+      (await trials()).every(
+        (t) => t.active.provider === 2 && t.candidate.provider === 1 && t.active.port === t.candidate.port,
+      ),
+    )
+    await tick(true)
+    const count = (await trials()).length
+    for (let i = 0; i < 7; i++) await tick()
+    assert.equal((await trials()).length, count)
+    assert.equal((await changes()).length, 3)
+    await tick()
+    assert.equal((await trials()).length, count + 1)
+    await button('Настройки').click()
+    await setting.click()
+    await page.reload()
+    await activate()
+    await button('Настройки').click()
+    assert.ok(!(await setting.isChecked()))
+  })

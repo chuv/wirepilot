@@ -166,7 +166,10 @@ pub struct Discovery {
 pub fn discover(dir: &Path, legacy: Vec<String>, folder: bool) -> Result<Option<Discovery>> {
     let path = if folder {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Папка Hiddify, v2rayN или Clash Verge Rev")
+            .set_title(crate::locale::text(
+                "Папка Hiddify, v2rayN или Clash Verge Rev",
+                "Choose a Hiddify, v2rayN or Clash Verge Rev folder",
+            ))
             .pick_folder()
         else {
             return Ok(None);

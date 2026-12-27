@@ -279,6 +279,58 @@ fn candidate_cause(error: &'static str, category: Option<&str>) -> &'static str 
     }
 }
 
+// Recovery needs authenticated HTTPS even for TCP providers. Do not select
+// the candidate on the public proxy, suspend the current route or hold the
+// session lock during a network operation. A promotion is a separate, freshly
+// verified replace. Only one background candidate may own a worker at a time.
+pub fn probe_candidate(
+    core: &std::sync::Mutex<Session>,
+    dir: &Path,
+    active: Value,
+    target: Value,
+) -> Result<Value> {
+    static RECOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let active: Selection = serde_json::from_value(active).map_err(|_| "invalid_request")?;
+    let target: Selection = serde_json::from_value(target).map_err(|_| "invalid_request")?;
+    if target.port != active.port
+        || target.provider == 0
+        || target.provider == active.provider
+        || target.source == active.source
+        || (target.secure_dns && target.system_dns)
+    {
+        return Err("invalid_request");
+    }
+    let _slot = RECOVERY.try_lock().map_err(|_| "probe_busy")?;
+    let session = || core.try_lock().map_err(|_| "probe_busy");
+    let expected = session()?.recovery_route(&active)?.owner;
+    let profile = crate::imports::read_node(dir, &target.source, target.selected)?;
+    let bundle = Bundle::open()?;
+    let _lease = {
+        let session = session()?;
+        let route = session.recovery_route(&active)?;
+        if route.owner != expected {
+            return Err("settings_changed");
+        }
+        recovery_lease(route.wg_id, wireguard_id(&profile))?
+    };
+    let (trial, ms) = candidate(&bundle, &profile, &target, &mut Observation::default())?;
+    trial.stop()?;
+    if session()?.recovery_route(&active)?.owner != expected {
+        return Err("settings_changed");
+    }
+    Ok(json!({"method":"https","ms":ms}))
+}
+
+fn recovery_lease(
+    active: Option<[u8; 32]>,
+    target: Option<[u8; 32]>,
+) -> Result<Option<ProbeLease>> {
+    if active.is_some() && active == target {
+        return Err("probe_busy");
+    }
+    ProbeLease::reserve(target)
+}
+
 // Only catalog entries may be timed. TCP measures transport connection time,
 // never claims a successful authenticated tunnel. UDP transports use a separate
 // short-lived engine and an end-to-end HTTPS test instead.
@@ -596,6 +648,12 @@ impl Session {
     }
     pub fn using_source(&self, id: &str) -> bool {
         self.selection.as_ref().is_some_and(|s| s.source == id)
+    }
+    fn recovery_route(&self, active: &Selection) -> Result<&Route> {
+        if self.suspended || self.selection.as_ref() != Some(active) {
+            return Err("settings_changed");
+        }
+        self.route.as_ref().ok_or("profile_offline")
     }
     fn current(&self) -> Result<Binding> {
         let b = self.live.ok_or("profile_offline")?;
@@ -1060,6 +1118,46 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_never_reuses_a_live_wireguard_pair() {
+        let current = Some([101; 32]);
+        let other = Some([102; 32]);
+        assert!(matches!(
+            recovery_lease(current, current),
+            Err("probe_busy")
+        ));
+        assert!(recovery_lease(current, None).unwrap().is_none());
+        let lease = recovery_lease(current, other).unwrap();
+        assert!(matches!(ProbeLease::reserve(other), Err("probe_busy")));
+        drop(lease);
+        assert!(ProbeLease::reserve(other).is_ok());
+    }
+
+    #[test]
+    fn recovery_requires_different_providers_and_an_active_route_before_reading_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = json!({"port":3210,"provider":2,"source":"second","selected":0});
+        let target = json!({"port":3210,"provider":1,"source":"first","selected":0});
+        let core = std::sync::Mutex::new(Session::default());
+        let probe = |value| probe_candidate(&core, dir.path(), active.clone(), value);
+        for (key, value) in [
+            ("provider", json!(2)),
+            ("port", json!(3333)),
+            ("source", json!("second")),
+            ("profile", json!({})),
+        ] {
+            let mut invalid = target.clone();
+            invalid[key] = value;
+            assert_eq!(probe(invalid), Err("invalid_request"));
+        }
+        assert_eq!(probe(target.clone()), Err("settings_changed"));
+        core.lock().unwrap().selection = Some(serde_json::from_value(active.clone()).unwrap());
+        assert_eq!(probe(target.clone()), Err("profile_offline"));
+        core.lock().unwrap().suspended = true;
+        assert_eq!(probe(target), Err("settings_changed"));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
     #[test]
     fn tunnel_probes_are_exclusive_per_key_pair() {
         let mut row = json!({"type":"wireguard","private_key":"client","peer_public_key":"server"});

@@ -367,7 +367,7 @@ mod native {
 
     unsafe extern "C" {
         fn wp_oc_identities(out: *mut u8, capacity: usize) -> i32;
-        fn wp_oc_pick_identity(titles: *const u8, count: usize) -> i32;
+        fn wp_oc_pick_identity(titles: *const u8, count: usize, russian: i32) -> i32;
         fn wp_oc_login(host: *const c_char, id: *const c_char) -> *mut c_void;
         fn wp_oc_post(
             handle: *mut c_void,
@@ -407,9 +407,10 @@ mod native {
 
     pub(crate) fn pick_identity(titles: &[String]) -> Result<usize> {
         let bytes = serde_json::to_vec(titles).map_err(|_| CERT)?;
+        let russian = i32::from(crate::locale::current() == crate::locale::Language::Ru);
         // SAFETY: Swift decodes the whole slice synchronously before opening
         // AppKit. No borrowed pointers escape. Menu item zero is a placeholder.
-        match unsafe { wp_oc_pick_identity(bytes.as_ptr(), bytes.len()) } {
+        match unsafe { wp_oc_pick_identity(bytes.as_ptr(), bytes.len(), russian) } {
             0 => Err("oc_cancelled"),
             n if n > 0 && n as usize <= titles.len() => Ok(n as usize - 1),
             _ => Err(CERT),

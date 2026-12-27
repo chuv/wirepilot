@@ -1,3 +1,4 @@
+import { t, language, numbered } from './i18n.ts'
 import { useEffect, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import {
@@ -17,24 +18,34 @@ import { AppIcon, Flag } from './Art'
 import type { Pilot } from './usePilot'
 
 const labels = {
-  loopback: 'Локально',
-  cisco: 'Адаптер Cisco',
-  openconnect: 'Адаптер OpenConnect',
-  other: 'Другой адаптер',
-  unknown: 'Не определён',
+  get loopback() {
+    return t('Локально')
+  },
+  get cisco() {
+    return t('Адаптер Cisco')
+  },
+  get openconnect() {
+    return t('Адаптер OpenConnect')
+  },
+  get other() {
+    return t('Другой адаптер')
+  },
+  get unknown() {
+    return t('Не определён')
+  },
 }
 const addr = (ip: string, port: number) => (ip.includes(':') ? '[' + ip + ']' : ip) + ':' + port
 
 function assignment(p: Pilot, rule?: Rule) {
-  if (!rule) return p.mode === 'demo' ? 'Без правила' : '—'
-  const number = '№ ' + (p.config.rules.indexOf(rule) + 1)
+  if (!rule) return p.mode === 'demo' ? t('Без правила') : '—'
+  const number = numbered(p.config.rules.indexOf(rule) + 1)
   if (rule.target !== 'proxy') return number
-  if (!p.current) return 'Нет провайдера'
-  if (p.desktop && p.bridge === 'off') return 'Без перехвата'
-  if (p.desktop && !p.online) return 'Маршрут не подтверждён'
-  if (p.desktop) return number + ' · Перехват'
-  if (p.mode === 'demo' && !p.online) return 'Прокси выключен'
-  return number + (p.online ? ' · порт ' + p.port : '')
+  if (!p.current) return t('Нет провайдера')
+  if (p.desktop && p.bridge === 'off') return t('Без перехвата')
+  if (p.desktop && !p.online) return t('Маршрут не подтверждён')
+  if (p.desktop) return number + (' ' + t('· Перехват'))
+  if (p.mode === 'demo' && !p.online) return t('Прокси выключен')
+  return number + (p.online ? ' ' + t('· порт') + ' ' + p.port : '')
 }
 
 function sample(): Seen[] {
@@ -128,10 +139,10 @@ export function Journal({
       const rule = firstRule(rules, s.path)
       const proxy = rule?.target === 'proxy'
       const destination = proxy
-        ? (p.current?.title ?? 'Через прокси')
+        ? (p.current?.title ?? t('Через прокси'))
         : rule || demo
-          ? 'Напрямую'
-          : 'Нет правила'
+          ? t('Напрямую')
+          : t('Нет правила')
       const app = application(s.path)
       const exact = exactRule(rules, s.path)
       const peer = addr(s.remote, s.remotePort)
@@ -150,7 +161,7 @@ export function Journal({
         peer,
         destination,
         rule?.path,
-        proxy ? 'Через прокси' : '',
+        proxy ? t('Через прокси') : '',
         proxy && p.online && !p.desktop ? p.port : '',
         !demo ? labels[s.network] : '',
         'TCP',
@@ -160,24 +171,24 @@ export function Journal({
   return (
     <>
       <div className="journal-head">
-        <div className="tabs" role="group" aria-label="Вид журнала">
+        <div className="tabs" role="group" aria-label={t('Вид журнала')}>
           <button aria-pressed={!activity} onClick={() => change(false)}>
-            Соединения
+            {t('Соединения')}
           </button>
           <button aria-pressed={activity} onClick={() => change(true)}>
-            События
+            {t('События')}
           </button>
         </div>
         {!activity && (
           <div className="tools">
             <button className="text-btn" onClick={history.toggle}>
               {history.paused ? <CirclePlay size={16} /> : <CirclePause size={16} />}
-              {history.paused ? 'Продолжить' : 'Пауза'}
+              {history.paused ? t('Продолжить') : t('Пауза')}
             </button>
             <button
               className="icon-btn"
-              title="Очистить и поставить на паузу"
-              aria-label="Очистить соединения"
+              title={t('Очистить и поставить на паузу')}
+              aria-label={t('Очистить соединения')}
               onClick={history.clear}
             >
               <Trash2 size={16} />
@@ -188,15 +199,15 @@ export function Journal({
       {activity ? (
         events
       ) : (
-        <section className="panel connections" data-demo={demo} aria-label="Соединения TCP">
+        <section className="panel connections" data-demo={demo} aria-label={t('Соединения TCP')}>
           <div className="conn-filters">
             <div className="search">
               <Search size={16} />
               <input
-                aria-label="Поиск соединений"
+                aria-label={t('Поиск соединений')}
                 type="search"
                 value={search}
-                placeholder="Приложение, PID, адрес или провайдер"
+                placeholder={t('Приложение, PID, адрес или провайдер')}
                 onChange={(e) => {
                   query(e.target.value)
                   more(60)
@@ -206,43 +217,52 @@ export function Journal({
             <div className="filter-field">
               <ListFilter size={15} />
               <select
-                aria-label="Фильтр соединений"
+                aria-label={t('Фильтр соединений')}
                 value={filter}
                 onChange={(e) => {
                   setFilter(e.target.value)
                   more(60)
                 }}
               >
-                <option value="all">Все ({history.rows.length})</option>
-                <option value="new">Без правила</option>
-                <option value="known">С правилом</option>
-                {!demo && <option value="current">В последнем снимке</option>}
+                <option value="all">
+                  {t('Все (')}
+                  {history.rows.length})
+                </option>
+                <option value="new">{t('Без правила')}</option>
+                <option value="known">{t('С правилом')}</option>
+                {!demo && <option value="current">{t('В последнем снимке')}</option>}
               </select>
             </div>
           </div>
           <p className="observation">
             <i className={'dot ' + (history.paused || history.error ? 'quiet' : '')} />
-            {history.paused ? 'Сбор на паузе. ' : ''}
+            {history.paused ? t('Сбор на паузе.') + ' ' : ''}
             {demo
-              ? 'Примеры TCP. Последний столбец показывает путь нового соединения с текущими правилами.'
+              ? t('Примеры TCP. Последний столбец показывает путь нового соединения с текущими правилами.')
               : p.mac
-                ? 'Снимки TCP каждые 2 с на этой вкладке. UDP здесь не виден. Список не подтверждает фактический маршрут.'
-                : 'Снимки TCP каждые 2 с на этой вкладке. Адаптер определён по локальному IP. План для EXE не подтверждает маршрут.'}
+                ? t(
+                    'Снимки TCP каждые 2 с на этой вкладке. UDP здесь не виден. Список не подтверждает фактический маршрут.',
+                  )
+                : t(
+                    'Снимки TCP каждые 2 с на этой вкладке. Адаптер определён по локальному IP. План для EXE не подтверждает маршрут.',
+                  )}
           </p>
           {history.error && (
-            <p className="warn">Не удалось обновить соединения. Показаны предыдущие данные.</p>
+            <p className="warn">{t('Не удалось обновить соединения. Показаны предыдущие данные.')}</p>
           )}
-          {history.rows.length === 500 && <p className="observation">Показано до 500 соединений.</p>}
+          {history.rows.length === 500 && <p className="observation">{t('Показано до 500 соединений.')}</p>}
           <div className="conn-row conn-header">
-            <span>Время</span>
-            <span>Приложение</span>
-            <span>Удалённый адрес</span>
-            {!demo && <span>Локальный адрес</span>}
-            <span>{demo ? 'Выход в демо' : p.mac ? 'План' : 'План для EXE'}</span>
+            <span>{t('Время')}</span>
+            <span>{t('Приложение')}</span>
+            <span>{t('Удалённый адрес')}</span>
+            {!demo && <span>{t('Локальный адрес')}</span>}
+            <span>{demo ? t('Выход в демо') : p.mac ? t('План') : t('План для EXE')}</span>
             <span />
           </div>
           {!rows.length && (
-            <div className="empty">{history.loaded ? 'Нет подходящих соединений' : 'Читаю таблицу TCP…'}</div>
+            <div className="empty">
+              {history.loaded ? t('Нет подходящих соединений') : t('Читаю таблицу TCP…')}
+            </div>
           )}
           {rows.slice(0, limit).map(({ s, app, peer, local, rule, proxy, destination, exact }) => {
             const unavailable =
@@ -251,11 +271,11 @@ export function Journal({
             const msg = pathError(s.path, [], 0, p.mode, p.mac)
             const disabled =
               !p.hasInterception || !!p.busy || p.rulesLocked || !!msg || (!exact && rules.length >= 64)
-            const action = (exact ? 'Изменить правило' : 'Добавить правило') + ' · ' + app.name
+            const action = (exact ? t('Изменить правило') : t('Добавить правило')) + ' · ' + app.name
             return (
               <div key={s.key} className={'conn-row' + (!s.present ? ' past' : '')}>
-                <time title={s.present ? 'Первое наблюдение в текущей серии' : 'В предыдущих снимках'}>
-                  {new Date(s.time).toLocaleTimeString('ru-RU')}
+                <time title={s.present ? t('Первое наблюдение в текущей серии') : t('В предыдущих снимках')}>
+                  {new Date(s.time).toLocaleTimeString(language)}
                 </time>
                 <button
                   className="identity"
@@ -273,7 +293,10 @@ export function Journal({
                 </button>
                 <span className="names conn-peer" title={peer}>
                   <b>{peer}</b>
-                  <small>TCP{!s.present ? ' · ранее' : s.state === 'connecting' ? ' · попытка' : ''}</small>
+                  <small>
+                    TCP
+                    {!s.present ? ' ' + t('· ранее') : s.state === 'connecting' ? ' ' + t('· попытка') : ''}
+                  </small>
                 </span>
                 {!demo && (
                   <span title={local} className="names conn-local">
@@ -312,7 +335,7 @@ export function Journal({
           })}
           {rows.length > limit && (
             <button className="more text-btn" onClick={() => more(limit + 60)}>
-              Показать ещё
+              {t('Показать ещё')}
             </button>
           )}
         </section>

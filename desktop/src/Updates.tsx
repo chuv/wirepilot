@@ -1,3 +1,4 @@
+import { type Message, t, language } from './i18n.ts'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowDownToLine, CircleCheck, RefreshCw } from 'lucide-react'
@@ -9,7 +10,7 @@ import { newerRelease, type Release } from './updatePolicy'
 type Offer = Release & { ready: boolean }
 type Action = 'check' | 'download' | 'install'
 const interval = 6 * 60 * 60 * 1000
-const messages: Record<string, string> = {
+const messages: Record<string, Message> = {
   update_offline: 'Нет связи с GitHub. Проверь подключение и повтори попытку.',
   update_invalid: 'Не удалось проверить подлинность обновления. Установка заблокирована.',
   update_busy: 'Дождись завершения текущей операции.',
@@ -102,7 +103,9 @@ export function useUpdates(env: Environment, mode: Mode) {
       if (code === 'update_stale' || code === 'update_invalid' || code === 'update_unavailable')
         setOffer(null)
       setError(
-        Object.hasOwn(messages, code) ? messages[code] : 'Не удалось обновить WirePilot. Повтори попытку.',
+        Object.hasOwn(messages, code)
+          ? t(messages[code])
+          : t('Не удалось обновить WirePilot. Повтори попытку.'),
       )
     } finally {
       if (!exiting) {
@@ -134,10 +137,10 @@ export function UpdateNotice({ offer, show }: { offer: Offer; show: () => void }
     <div className="notice update-notice" role="status">
       {offer.ready ? <CircleCheck size={18} /> : <ArrowDownToLine size={18} />}
       <span>
-        {offer.ready ? 'Готово к установке' : 'Доступно обновление'} · WirePilot {offer.version}
+        {offer.ready ? t('Готово к установке') : t('Доступно обновление')} · WirePilot {offer.version}
       </span>
       <button className="secondary" onClick={show}>
-        Обновления
+        {t('Обновления')}
       </button>
     </div>
   )
@@ -147,25 +150,27 @@ export function Updates({ updates, blocked }: { updates: Updater; blocked: boole
   const { prefs, toggle, saved, offer, current, action, error, run } = updates
   const status =
     action === 'check'
-      ? 'Проверяю обновления…'
+      ? t('Проверяю обновления…')
       : action === 'download'
-        ? 'Скачиваю и проверяю обновление…'
+        ? t('Скачиваю и проверяю обновление…')
         : action === 'install'
-          ? 'Запускаю установщик…'
+          ? t('Запускаю установщик…')
           : current
-            ? 'Новых стабильных версий нет.'
-            : 'Стабильные версии с GitHub Releases.'
+            ? t('Новых стабильных версий нет.')
+            : t('Стабильные версии с GitHub Releases.')
   return (
-    <section className="panel settings updates" aria-label="Обновления">
+    <section className="panel settings updates" aria-label={t('Обновления')}>
       <div className="panel-title">
-        <h2>Обновления</h2>
+        <h2>{t('Обновления')}</h2>
         <button className="secondary" disabled={!!action} onClick={() => void run('check')}>
-          <RefreshCw size={15} /> Проверить
+          <RefreshCw size={15} />
+          {' ' + t('Проверить')}
         </button>
       </div>
       <div className="option" role="status">
         <span>
-          Установлена версия {version}
+          {t('Установлена версия') + ' '}
+          {version}
           <small>{status}</small>
           {error && <small className="warn">{error}</small>}
         </span>
@@ -174,44 +179,49 @@ export function Updates({ updates, blocked }: { updates: Updater; blocked: boole
         <div className="option update-offer">
           <span>
             WirePilot {offer.version} ·{' '}
-            {(offer.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} МБ
+            {(offer.size / 1048576).toLocaleString(language, { maximumFractionDigits: 1 })}
+            {' ' + t('МБ')}
             <small>
               {offer.ready
-                ? 'Подпись проверена. После подтверждения WirePilot отключит прокси, перехват и встроенный VPN. Приложение закроется, и откроется мастер установки.'
-                : 'Перед установкой WirePilot проверит подпись обновления.'}
-              {updates.mac && offer.ready && ' После успешной установки WirePilot откроется снова.'}
+                ? t(
+                    'Подпись проверена. После подтверждения WirePilot отключит прокси, перехват и встроенный VPN. Приложение закроется, и откроется мастер установки.',
+                  )
+                : t('Перед установкой WirePilot проверит подпись обновления.')}
+              {updates.mac && offer.ready && ' ' + t('После успешной установки WirePilot откроется снова.')}
             </small>
           </span>
           {offer.ready ? (
             <button className="primary" disabled={!!action || blocked} onClick={() => void run('install')}>
-              Установить…
+              {t('Установить…')}
             </button>
           ) : (
             <button className="primary" disabled={!!action} onClick={() => void run('download')}>
-              Скачать
+              {t('Скачать')}
             </button>
           )}
         </div>
       )}
       <div className="option">
         <span>
-          Проверять обновления автоматически
-          <small>При запуске и каждые 6 часов.</small>
+          {t('Проверять обновления автоматически')}
+          <small>{t('При запуске и каждые 6 часов.')}</small>
         </span>
         <Switch
-          label="Проверять обновления автоматически"
+          label={t('Проверять обновления автоматически')}
           value={prefs.check}
           toggle={() => toggle('check')}
         />
       </div>
       <div className="option">
         <span>
-          Скачивать обновления в фоне
-          <small>WirePilot скачает новую версию сам. Установка только после подтверждения.</small>
-          {!saved && <small className="warn">Настройка действует только до закрытия приложения.</small>}
+          {t('Скачивать обновления в фоне')}
+          <small>{t('WirePilot скачает новую версию сам. Установка только после подтверждения.')}</small>
+          {!saved && (
+            <small className="warn">{t('Настройка действует только до закрытия приложения.')}</small>
+          )}
         </span>
         <Switch
-          label="Скачивать обновления в фоне"
+          label={t('Скачивать обновления в фоне')}
           value={prefs.download}
           toggle={() => toggle('download')}
         />

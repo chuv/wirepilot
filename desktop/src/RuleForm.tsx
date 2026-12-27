@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { FolderOpen, Search, Trash2 } from 'lucide-react'
@@ -10,7 +11,7 @@ import {
   filterApps,
   firstRule,
   matches,
-  MAC_UDP_HINT,
+  macUdpHint,
   nextId,
   relatedApps,
   ruleError,
@@ -25,10 +26,18 @@ import { problem, type Pilot } from './usePilot'
 
 type Input = 'list' | Match
 const labels: Record<Input, string> = {
-  list: 'Процессы',
-  contains: 'Подстрока',
-  name: 'Имя EXE',
-  exact: 'Ввести путь',
+  get list() {
+    return t('Процессы')
+  },
+  get contains() {
+    return t('Подстрока')
+  },
+  get name() {
+    return t('Имя EXE')
+  },
+  get exact() {
+    return t('Ввести путь')
+  },
 }
 
 function availableApps(apps: Application[], history: Seen[]) {
@@ -121,7 +130,7 @@ export function RuleForm({
   const candidates = chosen && !p.mac ? relatedApps(path, rows) : []
   const extras = selected
     .filter((a) => !candidates.some((c) => a.path.toLowerCase() === c.path.toLowerCase()))
-    .map((a) => ({ ...a, reason: 'Выбрано ранее' }))
+    .map((a) => ({ ...a, reason: t('Выбрано ранее') }))
   const suggestions = [...candidates, ...extras]
   const available = suggestions.filter((a) => !taken(a) && !pathError(a.path, [], id, p.mode))
   const all = !!available.length && available.every((a) => picked(a.path))
@@ -149,12 +158,12 @@ export function RuleForm({
       const file = await invoke<string | null>('choose_path')
       if (file) pick(file)
     } catch {
-      setError(p.mac ? 'Не удалось выбрать приложение.' : 'Не удалось выбрать локальный EXE.')
+      setError(p.mac ? t('Не удалось выбрать приложение.') : t('Не удалось выбрать локальный EXE.'))
     }
   }
   async function save() {
     if (valid || over) {
-      setError(valid ?? 'Лимит в 64 правила превышен.')
+      setError(valid ?? t('Лимит в 64 правила превышен.'))
       return
     }
     const additions = item ? [] : [draft]
@@ -170,26 +179,28 @@ export function RuleForm({
     }
     setError('')
     if (await p.saveRules(additions, item ? draft : undefined)) close()
-    else setError('Изменения не подтверждены. Проверь правило и попробуй ещё раз.')
+    else setError(t('Изменения не подтверждены. Проверь правило и попробуй ещё раз.'))
   }
   if (deleting && item)
     return (
       <Question
-        title="Удалить правило?"
-        body="Для новых соединений будет действовать следующее подходящее правило или обычный маршрут системы."
-        ok="Удалить"
+        title={t('Удалить правило?')}
+        body={t(
+          'Для новых соединений будет действовать следующее подходящее правило или обычный маршрут системы.',
+        )}
+        ok={t('Удалить')}
         danger
         close={() => setDeleting(false)}
         confirm={async () => {
           if (await p.removeRule(item)) close()
-          else setError('Не удалось удалить правило. Проверь состояние перехвата.')
+          else setError(t('Не удалось удалить правило. Проверь состояние перехвата.'))
         }}
       />
     )
 
   return (
     <Modal
-      title={item ? 'Правило приложения' : 'Добавить приложение'}
+      title={item ? t('Правило приложения') : t('Добавить приложение')}
       close={() => {
         if (p.busy !== 'rules') close()
       }}
@@ -218,20 +229,23 @@ export function RuleForm({
                   set('')
                 }}
               >
-                Изменить
+                {t('Изменить')}
               </button>
             </div>
             {!!suggestions.length && (
               <div className="related">
                 <div className="picker-heading">
-                  <strong>Связанные EXE · {suggestions.length}</strong>
+                  <strong>
+                    {t('Связанные EXE ·') + ' '}
+                    {suggestions.length}
+                  </strong>
                   <button
                     type="button"
                     disabled={!available.length}
                     className="text-btn"
                     onClick={() => select(all ? [] : available)}
                   >
-                    {all ? 'Снять выбор' : 'Выбрать все'}
+                    {all ? t('Снять выбор') : t('Выбрать все')}
                   </button>
                 </div>
                 <div className="helper-list">
@@ -258,20 +272,20 @@ export function RuleForm({
                           <small>{a.path}</small>
                         </span>
                         <small>
-                          {existing ? 'Есть правило' : a.reason}
+                          {existing ? t('Есть правило') : a.reason}
                           {!!n && <span>TCP · {n}</span>}
                         </small>
                       </label>
                     )
                   })}
                 </div>
-                <small>Выбранные EXE получат отдельные правила по полному пути.</small>
+                <small>{t('Выбранные EXE получат отдельные правила по полному пути.')}</small>
               </div>
             )}
           </>
         ) : (
           <>
-            <div className="tabs" role="group" aria-label="Как выбрать приложение">
+            <div className="tabs" role="group" aria-label={t('Как выбрать приложение')}>
               {(Object.keys(labels) as Input[])
                 .filter((x) => !p.mac || x === 'list' || x === 'exact')
                 .map((x) => (
@@ -296,13 +310,13 @@ export function RuleForm({
                   <Search size={16} />
                   <input
                     data-focus
-                    aria-label="Поиск процессов"
-                    placeholder="Поиск по имени или пути"
+                    aria-label={t('Поиск процессов')}
+                    placeholder={t('Поиск по имени или пути')}
                     value={query}
                     onChange={(e) => search(e.target.value)}
                   />
                 </div>
-                <div className="picker" role="group" aria-label="Процессы">
+                <div className="picker" role="group" aria-label={t('Процессы')}>
                   {filtered.map((a) => {
                     const duplicate = taken(a)
                     const reason = pathError(a.path, [], id, p.mode, p.mac)
@@ -321,35 +335,37 @@ export function RuleForm({
                         </div>
                         <small>
                           {duplicate
-                            ? 'Добавлено'
+                            ? t('Добавлено')
                             : reason
-                              ? 'Недоступно'
+                              ? t('Недоступно')
                               : a.instances > 1
                                 ? '×' + a.instances
                                 : !a.instances
-                                  ? 'Не запущено'
+                                  ? t('Не запущено')
                                   : ''}
                         </small>
                       </button>
                     )
                   })}
-                  {!filtered.length && <p>{!apps && !failed ? 'Загрузка…' : 'Приложения не найдены'}</p>}
+                  {!filtered.length && (
+                    <p>{!apps && !failed ? t('Загрузка…') : t('Приложения не найдены')}</p>
+                  )}
                 </div>
               </>
             ) : (
               <>
                 <label>
                   {input === 'exact'
-                    ? 'Полный путь'
+                    ? t('Полный путь')
                     : input === 'name'
-                      ? 'Имя EXE в любой папке'
-                      : 'Имя или путь содержит'}
+                      ? t('Имя EXE в любой папке')
+                      : t('Имя или путь содержит')}
                   <input
                     data-focus
                     autoFocus
                     maxLength={p.mac ? 1023 : 259}
                     value={path}
-                    aria-label={input === 'exact' ? 'Полный путь' : labels[input]}
+                    aria-label={input === 'exact' ? t('Полный путь') : labels[input]}
                     placeholder={
                       input === 'exact'
                         ? p.mac
@@ -357,7 +373,7 @@ export function RuleForm({
                           : 'C:\\Demo\\client.exe'
                         : input === 'name'
                           ? 'client.exe'
-                          : 'Например, \\Browser\\ или client'
+                          : t('Например, \\Browser\\ или client')
                     }
                     onChange={(e) => set(e.target.value)}
                   />
@@ -365,17 +381,20 @@ export function RuleForm({
                 {pattern && (
                   <div className="matches">
                     <small>
-                      Без учёта регистра.{' '}
+                      {t('Без учёта регистра.')}{' '}
                       {input === 'name'
-                        ? 'Совпадут все файлы с таким именем.'
-                        : 'Проверяется весь путь, включая имя файла.'}
+                        ? t('Совпадут все файлы с таким именем.')
+                        : t('Проверяется весь путь, включая имя файла.')}
                     </small>
                     {path.trim() &&
                       (valid ? (
                         <small className="warn">{valid}</small>
                       ) : (
                         <>
-                          <b>Совпадений сейчас · {preview.length}</b>
+                          <b>
+                            {t('Совпадений сейчас ·') + ' '}
+                            {preview.length}
+                          </b>
                           <div>
                             {preview.map((a) => (
                               <small key={a.path}>{a.path}</small>
@@ -390,7 +409,7 @@ export function RuleForm({
             {p.mode !== 'demo' && (
               <button className="text-btn choose-file" type="button" onClick={choose}>
                 <FolderOpen size={16} />
-                {p.mac ? 'Выбрать приложение' : 'Выбрать EXE'}
+                {p.mac ? t('Выбрать приложение') : t('Выбрать EXE')}
               </button>
             )}
           </>
@@ -398,19 +417,23 @@ export function RuleForm({
         {failed && <small className="warn">{failed}</small>}
         {shadow && (
           <small className="warn">
-            Выше есть совпадение с правилом «{shadow.path}». Чтобы изменить приоритет, подними своё правило
-            выше.
+            {t('Выше есть совпадение с правилом «')}
+            {shadow.path}
+            {t('». Чтобы изменить приоритет, подними своё правило выше.')}
           </small>
         )}
         <div className="field">
-          Выход {protocol === 'tcp' && !p.desktop ? ' · только TCP' : ''}
+          {t('Выход') + ' '}
+          {protocol === 'tcp' && !p.desktop ? ' ' + t('· только TCP') : ''}
           <Target value={target} onChange={setTarget} />
-          {target === 'proxy' && !p.current && <small>Провайдера можно добавить после сохранения.</small>}
+          {target === 'proxy' && !p.current && (
+            <small>{t('Провайдера можно добавить после сохранения.')}</small>
+          )}
         </div>
         {p.mac && (
           <div className="field">
-            Протокол по IPv4
-            <div className="tabs" role="group" aria-label="Протокол">
+            {t('Протокол по IPv4')}
+            <div className="tabs" role="group" aria-label={t('Протокол')}>
               {(['both', 'tcp', 'udp'] as const).map((value) => (
                 <button
                   type="button"
@@ -422,27 +445,29 @@ export function RuleForm({
                 </button>
               ))}
             </div>
-            {target === 'proxy' && protocol !== 'tcp' && <small className="warn">{MAC_UDP_HINT}</small>}
+            {target === 'proxy' && protocol !== 'tcp' && <small className="warn">{macUdpHint()}</small>}
           </div>
         )}
         <div className="option">
-          Правило включено
-          <Switch value={enabled} label="Включить правило" toggle={() => setEnabled(!enabled)} />
+          {t('Правило включено')}
+          <Switch value={enabled} label={t('Включить правило')} toggle={() => setEnabled(!enabled)} />
         </div>
         {p.mac && (
           <small>
-            Путь к .app охватывает все программы внутри приложения. Для одного процесса укажи путь к
-            исполняемому файлу.
+            {t(
+              'Путь к .app охватывает все программы внутри приложения. Для одного процесса укажи путь к исполняемому файлу.',
+            )}
           </small>
         )}
         {p.desktop && !p.mac && (
           <>
             <div className="option">
               <span>
-                Только TCP<small>Выключи, чтобы включить и UDP.</small>
+                {t('Только TCP')}
+                <small>{t('Выключи, чтобы включить и UDP.')}</small>
               </span>
               <Switch
-                label="Только TCP"
+                label={t('Только TCP')}
                 value={protocol === 'tcp'}
                 toggle={() => setProtocol(protocol === 'tcp' ? undefined : 'tcp')}
               />
@@ -450,27 +475,27 @@ export function RuleForm({
             {p.interceptionEnabled && enabled && target === 'proxy' && (
               <small>
                 {p.bridge === 'active'
-                  ? 'Перехват обновится при сохранении.'
-                  : 'Правило применится автоматически, когда будет доступен перехват.'}{' '}
-                Для новых соединений по IPv4, кроме DNS и локальных адресов.
+                  ? t('Перехват обновится при сохранении.')
+                  : t('Правило применится автоматически, когда будет доступен перехват.')}{' '}
+                {t('Для новых соединений по IPv4, кроме DNS и локальных адресов.')}
               </small>
             )}
             {match === 'contains' && (
               <small>
-                Учитываются только запущенные совпадения. Для новых программ примени правила заново.
+                {t('Учитываются только запущенные совпадения. Для новых программ примени правила заново.')}
               </small>
             )}
           </>
         )}
         {(error || over) && (
-          <p role="alert">{over ? 'Лимит в 64 правила превышен.' : p.bridgeProblem || error}</p>
+          <p role="alert">{over ? t('Лимит в 64 правила превышен.') : p.bridgeProblem || error}</p>
         )}
         <footer>
           {item && (
             <button
               className="icon-btn delete"
-              title="Удалить правило"
-              aria-label="Удалить правило"
+              title={t('Удалить правило')}
+              aria-label={t('Удалить правило')}
               type="button"
               disabled={!!p.busy || p.rulesLocked}
               onClick={() => setDeleting(true)}
@@ -479,14 +504,18 @@ export function RuleForm({
             </button>
           )}
           <button className="secondary" type="button" disabled={p.busy === 'rules'} onClick={close}>
-            Отмена
+            {t('Отмена')}
           </button>
           <button
             className="primary"
             type="submit"
             disabled={!path.trim() || over || p.rulesLocked || !!p.busy}
           >
-            {item ? 'Сохранить' : selected.length ? 'Добавить правила · ' + count : 'Добавить правило'}
+            {item
+              ? t('Сохранить')
+              : selected.length
+                ? t('Добавить правила ·') + ' ' + count
+                : t('Добавить правило')}
           </button>
         </footer>
       </form>

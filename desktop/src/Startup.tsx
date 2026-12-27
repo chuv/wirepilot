@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Modal, Switch } from './Forms'
@@ -16,19 +17,19 @@ interface Options {
 function message(code: unknown) {
   switch (code) {
     case 'startup_path':
-      return 'Для автозапуска перенеси папку WirePilot в более короткий путь без знака %.'
+      return t('Для автозапуска перенеси папку WirePilot в более короткий путь без знака %.')
     case 'startup_conflict':
-      return 'В автозапуске Windows имя WirePilot уже занято другой командой.'
+      return t('В автозапуске Windows имя WirePilot уже занято другой командой.')
     case 'startup_admin':
-      return 'Для настройки планировщика открой WirePilot от имени администратора.'
+      return t('Для настройки планировщика открой WirePilot от имени администратора.')
     case 'startup_install':
-      return 'Не удалось проверить и установить комплект в Program Files. Проверь файлы и права на папку.'
+      return t('Не удалось проверить и установить комплект в Program Files. Проверь файлы и права на папку.')
     case 'startup_task_conflict':
-      return 'В планировщике уже есть другая задача. WirePilot не будет её менять.'
+      return t('В планировщике уже есть другая задача. WirePilot не будет её менять.')
     case 'startup_task_unavailable':
-      return 'Планировщик Windows недоступен. Проверь права и службу планировщика.'
+      return t('Планировщик Windows недоступен. Проверь права и службу планировщика.')
     default:
-      return 'Настройки запуска недоступны. Проверь права и расположение WirePilot.exe.'
+      return t('Настройки запуска недоступны. Проверь права и расположение WirePilot.exe.')
   }
 }
 
@@ -39,7 +40,7 @@ export function Startup({ p }: { p: Pilot }) {
   const [dialog, setDialog] = useState(false)
   const loginError = (code: unknown) =>
     p.mac
-      ? 'Проверь разрешение WirePilot в разделе «Объекты входа и расширения» системных настроек macOS.'
+      ? t('Проверь разрешение WirePilot в разделе «Объекты входа и расширения» системных настроек macOS.')
       : message(code)
   useEffect(() => {
     if (!p.hasLogin) return
@@ -79,8 +80,8 @@ export function Startup({ p }: { p: Pilot }) {
   const vpn = p.vpnClient === 'openconnect' ? 'OpenConnect' : 'Cisco'
   const canSchedule = !p.mac && options?.scheduled !== undefined && p.env.admin
   const needsAdmin = !p.mac && !p.env.admin && (options?.scheduled || options?.otherTask)
-  const loginLabel = p.mac ? 'Запускать при входе в macOS' : 'Запускать при входе в Windows'
-  const autoLabel = 'Подключать рабочий VPN при запуске'
+  const loginLabel = p.mac ? t('Запускать при входе в macOS') : t('Запускать при входе в Windows')
+  const autoLabel = t('Подключать рабочий VPN при запуске')
   function chooseLogin() {
     if (!options) return
     if (!options.login && canSchedule) {
@@ -91,19 +92,24 @@ export function Startup({ p }: { p: Pilot }) {
   function loginNote() {
     if (p.mac) {
       if (options?.loginError || options?.taskError) return loginError(options.loginError)
-      return 'Открывать WirePilot после входа в твою учётную запись.'
+      return t('Открывать WirePilot после входа в твою учётную запись.')
     }
     if (needsAdmin) return message('startup_admin')
     if (options?.scheduled)
-      return 'Планировщик запустит эту версию через 10 секунд после входа, с правами администратора без повторного запроса UAC.'
+      return t(
+        'Планировщик запустит эту версию через 10 секунд после входа, с правами администратора без повторного запроса UAC.',
+      )
     if (options?.loginError) return message(options.loginError)
     if (options?.otherCopy)
-      return 'При входе запускается другая копия WirePilot. Включи, чтобы заменить её этой версией.'
-    if (!options) return 'Проверяю автозагрузку…'
-    if (options.login) return 'Обычная автозагрузка из текущей папки. После переноса папки включи её заново.'
+      return t('При входе запускается другая копия WirePilot. Включи, чтобы заменить её этой версией.')
+    if (!options) return t('Проверяю автозагрузку…')
+    if (options.login)
+      return t('Обычная автозагрузка из текущей папки. После переноса папки включи её заново.')
     return canSchedule
-      ? 'Выбери обычный запуск или автозагрузку с правами администратора без повторного запроса UAC.'
-      : 'Обычная автозагрузка для твоей учётной записи. Для запуска без запроса UAC открой WirePilot от имени администратора.'
+      ? t('Выбери обычный запуск или автозагрузку с правами администратора без повторного запроса UAC.')
+      : t(
+          'Обычная автозагрузка для твоей учётной записи. Для запуска без запроса UAC открой WirePilot от имени администратора.',
+        )
   }
   return (
     <>
@@ -112,8 +118,12 @@ export function Startup({ p }: { p: Pilot }) {
           <span>
             {autoLabel}
             <small>
-              Если {vpn} настроен, WirePilot сначала подключит его, затем проверит сервер прокси. Настройка
-              действует со следующего запуска.
+              {t('Если') + ' '}
+              {vpn}
+              {' ' +
+                t(
+                  'настроен, WirePilot сначала подключит его, затем проверит сервер прокси. Настройка действует со следующего запуска.',
+                )}
             </small>
           </span>
           <Switch
@@ -127,14 +137,15 @@ export function Startup({ p }: { p: Pilot }) {
       {p.config.autoConnect === false && (
         <div className="option">
           <span>
-            Запуск без подключений
+            {t('Запуск без подключений')}
             <small>
-              Сохранена прежняя настройка. Можно вернуть автоматическое подключение прокси при запуске
-              WirePilot без запуска VPN.
+              {t(
+                'Сохранена прежняя настройка. Можно вернуть автоматическое подключение прокси при запуске WirePilot без запуска VPN.',
+              )}
             </small>
           </span>
           <button className="secondary" disabled={locked} onClick={() => p.setAutoConnect(undefined)}>
-            Вернуть автоподключение
+            {t('Вернуть автоподключение')}
           </button>
         </div>
       )}
@@ -154,7 +165,7 @@ export function Startup({ p }: { p: Pilot }) {
                   setDialog(true)
                 }}
               >
-                Перейти на запуск без запроса UAC
+                {t('Перейти на запуск без запроса UAC')}
               </button>
             )}
           </span>
@@ -175,14 +186,15 @@ export function Startup({ p }: { p: Pilot }) {
       {!p.mac && (
         <div className="option">
           <span>
-            Запрашивать права администратора при запуске
+            {t('Запрашивать права администратора при запуске')}
             <small>
-              Для ручного запуска и обычной автозагрузки. Без повышения прав доступен локальный прокси.
-              OpenConnect и перехват требуют прав администратора.
+              {t(
+                'Для ручного запуска и обычной автозагрузки. Без повышения прав доступен локальный прокси. OpenConnect и перехват требуют прав администратора.',
+              )}
             </small>
           </span>
           <Switch
-            label="Запрашивать права администратора при запуске"
+            label={t('Запрашивать права администратора при запуске')}
             value={!!options?.askAdmin}
             disabled={!options || busy}
             toggle={() => void toggle('askAdmin')}
@@ -190,15 +202,16 @@ export function Startup({ p }: { p: Pilot }) {
         </div>
       )}
       {dialog && (
-        <Modal title="Как запускать WirePilot?" close={() => !busy && setDialog(false)}>
+        <Modal title={t('Как запускать WirePilot?')} close={() => !busy && setDialog(false)}>
           <p className="explain">
-            Для запуска без запроса UAC WirePilot установит проверенную копию этой версии в Program Files и
-            создаст задачу Windows. Через 10 секунд после входа в твою учётную запись она откроет WirePilot с
-            правами администратора. Пароль не нужен. При отключении автозагрузки задача удалится, файлы
-            останутся.
+            {t(
+              'Для запуска без запроса UAC WirePilot установит проверенную копию этой версии в Program Files и создаст задачу Windows. Через 10 секунд после входа в твою учётную запись она откроет WirePilot с правами администратора. Пароль не нужен. При отключении автозагрузки задача удалится, файлы останутся.',
+            )}
           </p>
           {!options?.login && !options?.otherTask && (
-            <p className="explain">Обычный запуск использует текущую папку и настройку запроса прав.</p>
+            <p className="explain">
+              {t('Обычный запуск использует текущую папку и настройку запроса прав.')}
+            </p>
           )}
           {error && (
             <p role="alert" className="warn">
@@ -207,15 +220,15 @@ export function Startup({ p }: { p: Pilot }) {
           )}
           <footer>
             <button className="secondary" disabled={busy} onClick={() => setDialog(false)}>
-              Отмена
+              {t('Отмена')}
             </button>
             {!options?.login && !options?.otherTask && (
               <button className="secondary" disabled={busy} onClick={() => void toggle('login')}>
-                Обычный запуск
+                {t('Обычный запуск')}
               </button>
             )}
             <button className="primary" disabled={busy} onClick={() => void toggle('login', true)}>
-              Без запроса UAC
+              {t('Без запроса UAC')}
             </button>
           </footer>
         </Modal>

@@ -1,3 +1,4 @@
+import { t, language } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, FileUp, MonitorDown } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
@@ -13,20 +14,44 @@ import {
 import './ruleImport.css'
 
 const locations = {
-  roaming: 'Пользователь',
-  local: 'Локальные данные',
-  shared: 'Общие данные',
-  programs: 'Папка программы',
-  desktop: 'Рабочий стол',
-  documents: 'Документы',
-  downloads: 'Загрузки',
-  preferences: 'Настройки macOS',
+  get roaming() {
+    return t('Пользователь')
+  },
+  get local() {
+    return t('Локальные данные')
+  },
+  get shared() {
+    return t('Общие данные')
+  },
+  get programs() {
+    return t('Папка программы')
+  },
+  get desktop() {
+    return t('Рабочий стол')
+  },
+  get documents() {
+    return t('Документы')
+  },
+  get downloads() {
+    return t('Загрузки')
+  },
+  get preferences() {
+    return t('Настройки macOS')
+  },
 }
 const kinds = {
-  settings: 'Настройки',
-  export: 'Экспорт',
-  profile: 'Профиль',
-  installed: 'Программа установлена',
+  get settings() {
+    return t('Настройки')
+  },
+  get export() {
+    return t('Экспорт')
+  },
+  get profile() {
+    return t('Профиль')
+  },
+  get installed() {
+    return t('Программа установлена')
+  },
 }
 const examples: RuleSource[] = [
   { id: 'sample1', client: 'ProxyBridge', kind: 'settings', location: 'roaming', count: 0 },
@@ -47,22 +72,22 @@ function sample(client: RuleSource['client']): DetectedRules {
 }
 
 function heading(source: RuleSource) {
-  return [source.client, source.title || kinds[source.kind], source.active && 'Активный']
+  return [source.client, source.title || kinds[source.kind], source.active && t('Активный')]
     .filter(Boolean)
     .join(' · ')
 }
 
 function description(source: RuleSource) {
   if (source.kind === 'installed')
-    return 'Не нашёл доступных профилей. Проверь разрешения или выбери файл экспорта.'
-  if (source.count === null) return 'Не удалось прочитать файл. Проверь формат и размер до 1 МБ.'
+    return t('Не нашёл доступных профилей. Проверь разрешения или выбери файл экспорта.')
+  if (source.count === null) return t('Не удалось прочитать файл. Проверь формат и размер до 1 МБ.')
   if (!source.count && source.client === 'ProxyBridge' && source.kind === 'settings')
-    return 'Правил нет в сохранённых настройках. Список в окне клиента может отличаться.'
-  if (source.count === 0) return 'Правил нет. Можно выбрать сохранённый экспорт.'
+    return t('Правил нет в сохранённых настройках. Список в окне клиента может отличаться.')
+  if (source.count === 0) return t('Правил нет. Можно выбрать сохранённый экспорт.')
   return (
     locations[source.location] +
-    (source.modified ? ' · ' + new Date(source.modified * 1000).toLocaleDateString('ru-RU') : '') +
-    ' · правил ' +
+    (source.modified ? ' · ' + new Date(source.modified * 1000).toLocaleDateString(language) : '') +
+    (' ' + t('· правил') + ' ') +
     source.count
   )
 }
@@ -123,12 +148,12 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
   }
   async function discover() {
     reset()
-    setLoading('Ищу правила…')
+    setLoading(t('Ищу правила…'))
     setSources(undefined)
     try {
       setSources(demo ? examples : await invoke<RuleSource[]>('discover_rules'))
     } catch {
-      setError('Не удалось проверить стандартные папки. Попробуй выбрать файл вручную.')
+      setError(t('Не удалось проверить стандартные папки. Попробуй выбрать файл вручную.'))
     } finally {
       setLoading('')
     }
@@ -136,15 +161,15 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
   async function readDetected(source: RuleSource) {
     if (!source.count || loading) return
     reset()
-    setLoading('Читаю правила…')
+    setLoading(t('Читаю правила…'))
     try {
       const data = demo ? sample(source.client) : await invoke<DetectedRules>('read_rules', { id: source.id })
       show(previewDetected(data, config, pilot.mode, pilot.mac), source)
     } catch (e) {
       setError(
         e === 'rules_changed'
-          ? 'Файл изменился или перемещён. Повтори поиск.'
-          : 'Не удалось прочитать правила из этого файла.',
+          ? t('Файл изменился или перемещён. Повтори поиск.')
+          : t('Не удалось прочитать правила из этого файла.'),
       )
     } finally {
       setLoading('')
@@ -159,7 +184,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
     const source = input?.files?.[0]
     if (input) input.value = ''
     reset()
-    setLoading('Читаю правила…')
+    setLoading(t('Читаю правила…'))
     try {
       if (demo) {
         if (source) show(await previewRules(source, config, pilot.mode))
@@ -168,7 +193,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
         if (data) show(previewDetected(data, config, pilot.mode, pilot.mac))
       }
     } catch {
-      setError('Не удалось прочитать правила. Проверь доступ, формат файла и размер до 1 МБ.')
+      setError(t('Не удалось прочитать правила. Проверь доступ, формат файла и размер до 1 МБ.'))
     } finally {
       setLoading('')
     }
@@ -180,7 +205,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
     const first = nextId(config.rules)
     setError('')
     if (await pilot.saveRules(chosen.map((r, i) => ({ ...r, id: first + i })))) close()
-    else setError('Не удалось применить правила. Проверь выбранные строки.')
+    else setError(t('Не удалось применить правила. Проверь выбранные строки.'))
   }
 
   return (
@@ -195,7 +220,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
         <input
           ref={file}
           type="file"
-          aria-label="Файл правил"
+          aria-label={t('Файл правил')}
           hidden
           accept=".json,.pbprofile,.ppx,.xml"
           disabled={!!loading}
@@ -212,7 +237,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
               disabled={!!loading}
               onClick={() => void discover()}
             >
-              <MonitorDown size={16} /> {loading || 'Найти на компьютере'}
+              <MonitorDown size={16} /> {loading || t('Найти на компьютере')}
             </button>
             <button
               type="button"
@@ -221,42 +246,46 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
               onClick={() => (demo ? file.current?.click() : void read())}
             >
               <FileUp size={16} />
-              Выбрать файл
+              {t('Выбрать файл')}
             </button>
           </div>
           <small>
-            ProxyBridge 3 и 4 (.json, .pbprofile) или Proxifier (.ppx). Копируются только правила приложений.
-            Изменения в исходном профиле на них не влияют.
+            {t(
+              'ProxyBridge 3 и 4 (.json, .pbprofile) или Proxifier (.ppx). Копируются только правила приложений. Изменения в исходном профиле на них не влияют.',
+            )}
           </small>
           {pilot.mac && (
             <small>
-              Для поиска macOS может запросить доступ к данным других приложений. Можно выбрать файл экспорта
-              вручную.
+              {t(
+                'Для поиска macOS может запросить доступ к данным других приложений. Можно выбрать файл экспорта вручную.',
+              )}
             </small>
           )}
-          {demo && <small className="rule-demo">В демо поиск показывает примеры.</small>}
+          {demo && <small className="rule-demo">{t('В демо поиск показывает примеры.')}</small>}
           {emptySettings && (
             <details className="restore-rules">
-              <summary>Как прочитать правила ProxyBridge без экспорта?</summary>
+              <summary>{t('Как прочитать правила ProxyBridge без экспорта?')}</summary>
               <small>
-                Если в Proxy Rules есть правила, открой Settings в ProxyBridge 3.2.0. Переключи Close to
-                System Tray, подожди пару секунд и верни прежнее значение. Клиент сохранит текущие правила в
-                файл.
+                {t(
+                  'Если в Proxy Rules есть правила, открой Settings в ProxyBridge 3.2.0. Переключи Close to System Tray, подожди пару секунд и верни прежнее значение. Клиент сохранит текущие правила в файл.',
+                )}
               </small>
               <small>
                 {demo
-                  ? 'В приложении WirePilot проверит настройки ещё раз, когда ты вернёшься.'
-                  : 'Вернись в WirePilot. Проверим настройки ещё раз. Если список пуст, повтори поиск или выбери файл экспорта.'}
+                  ? t('В приложении WirePilot проверит настройки ещё раз, когда ты вернёшься.')
+                  : t(
+                      'Вернись в WirePilot. Проверим настройки ещё раз. Если список пуст, повтори поиск или выбери файл экспорта.',
+                    )}
               </small>
             </details>
           )}
           {sources &&
             (sources.length === 0 ? (
               <small>
-                В стандартных папках ProxyBridge и Proxifier ничего не найдено. Выбери экспорт вручную.
+                {t('В стандартных папках ProxyBridge и Proxifier ничего не найдено. Выбери экспорт вручную.')}
               </small>
             ) : (
-              <div className="detected-rules" role="group" aria-label="Найденные источники">
+              <div className="detected-rules" role="group" aria-label={t('Найденные источники')}>
                 {sources.map((s, i) => (
                   <button
                     type="button"
@@ -283,10 +312,14 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
       ) : (
         <div className="picker-heading">
           <strong>
-            {preview.source} · выбрано {chosen.length} из {rules.length}
+            {preview.source}
+            {' ' + t('· выбрано') + ' '}
+            {chosen.length}
+            {' ' + t('из') + ' '}
+            {rules.length}
           </strong>
           <button type="button" className="text-btn" onClick={reset}>
-            Другой источник
+            {t('Другой источник')}
           </button>
         </div>
       )}
@@ -297,14 +330,17 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
       )}
       {pilot.mac && !!rules.length && (
         <small>
-          Путь .app включает вложенные процессы. Для имени или идентификатора приложения копируется путь к его
-          основному исполняемому файлу.
+          {t(
+            'Путь .app включает вложенные процессы. Для имени или идентификатора приложения копируется путь к его основному исполняемому файлу.',
+          )}
         </small>
       )}
-      {preview && !rules.length && <small>Нет правил для добавления.</small>}
+      {preview && !rules.length && <small>{t('Нет правил для добавления.')}</small>}
       {!!conflicts.length && (
         <div className="import-conflicts">
-          <small>Для приложения найдены разные выходы. Выбери нужный или сними отметку в списке.</small>
+          <small>
+            {t('Для приложения найдены разные выходы. Выбери нужный или сними отметку в списке.')}
+          </small>
           <div>
             {rules
               .filter((r) => conflicts.includes(r.id))
@@ -312,16 +348,16 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
                 <label key={r.id}>
                   <b>{r.path}</b>
                   <select
-                    aria-label={'Конфликт · ' + r.path}
+                    aria-label={t('Конфликт ·') + ' ' + r.path}
                     value={choices[r.id] ?? ''}
                     disabled={!selected.includes(r.id)}
                     onChange={(e) => setChoices({ ...choices, [r.id]: e.target.value as TargetKind })}
                   >
                     <option disabled value="">
-                      Выбери выход
+                      {t('Выбери выход')}
                     </option>
-                    <option value="direct">Напрямую</option>
-                    <option value="proxy">Через прокси</option>
+                    <option value="direct">{t('Напрямую')}</option>
+                    <option value="proxy">{t('Через прокси')}</option>
                   </select>
                 </label>
               ))}
@@ -330,18 +366,20 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
       )}
       {rules.some((r) => r.target === 'proxy' || conflicts.includes(r.id)) && (
         <small>
-          Все правила «Через прокси» используют общий маршрут WirePilot.
-          {!pilot.current && ' Провайдера можно добавить после импорта.'}
+          {t('Все правила «Через прокси» используют общий маршрут WirePilot.')}
+          {!pilot.current && ' ' + t('Провайдера можно добавить после импорта.')}
         </small>
       )}
       {!!rules.length && (
         <>
           {preview?.review && (
             <small className="warn">
-              Часть условий пропущена. Новые правила будут выключены, пока ты их не проверишь и не включишь.
+              {t(
+                'Часть условий пропущена. Новые правила будут выключены, пока ты их не проверишь и не включишь.',
+              )}
             </small>
           )}
-          <div className="import-apps" role="group" aria-label="Новые правила">
+          <div className="import-apps" role="group" aria-label={t('Новые правила')}>
             {rules.map((r) => (
               <label key={r.id}>
                 <input
@@ -355,40 +393,46 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
                 <span>
                   <b>{r.path}</b>
                   <small>
-                    {r.match === 'name' ? 'Любая папка' : 'Точный путь'}
+                    {r.match === 'name' ? t('Любая папка') : t('Точный путь')}
                     {' · '}
                     {conflicts.includes(r.id) && !choices[r.id]
-                      ? 'Выход не выбран'
+                      ? t('Выход не выбран')
                       : (choices[r.id] ?? r.target) === 'direct'
-                        ? 'Напрямую'
-                        : 'Через прокси'}
+                        ? t('Напрямую')
+                        : t('Через прокси')}
                     {' · '}
                     {ruleProtocols[r.protocol ?? 'both']}
-                    {!r.enabled && ' · Выкл.'}
+                    {!r.enabled && ' ' + t('· Выкл.')}
                   </small>
                 </span>
               </label>
             ))}
           </div>
           <div className="picker-heading">
-            <small className={chosen.length > capacity ? 'warn' : ''}>Можно добавить до {capacity}</small>
+            <small className={chosen.length > capacity ? 'warn' : ''}>
+              {t('Можно добавить до') + ' '}
+              {capacity}
+            </small>
             <button
               type="button"
               className="text-btn"
               onClick={() => setSelected(selected.length ? [] : rules.slice(0, capacity).map((r) => r.id))}
             >
               {selected.length
-                ? 'Снять выбор'
+                ? t('Снять выбор')
                 : rules.length > capacity
-                  ? 'Выбрать первые ' + capacity
-                  : 'Выбрать все'}
+                  ? t('Выбрать первые') + ' ' + capacity
+                  : t('Выбрать все')}
             </button>
           </div>
         </>
       )}
       {!!preview?.skipped.length && (
         <details open={!rules.length}>
-          <summary>Пропущено · {preview.skipped.length}</summary>
+          <summary>
+            {t('Пропущено ·') + ' '}
+            {preview.skipped.length}
+          </summary>
           <div>
             {preview.skipped.map((s, i) => (
               <small key={i}>{s}</small>
@@ -399,11 +443,11 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
       {error && <p role="alert">{preview && pilot.bridgeProblem ? pilot.bridgeProblem : error}</p>}
       <footer>
         <button type="button" className="secondary" disabled={pilot.busy === 'rules'} onClick={close}>
-          Отмена
+          {t('Отмена')}
         </button>
         {(preview || error) && (
           <button className="primary" type="submit" disabled={blocked}>
-            {chosen.length ? 'Добавить · ' + chosen.length : 'Добавить'}
+            {chosen.length ? t('Добавить ·') + ' ' + chosen.length : t('Добавить')}
           </button>
         )}
       </footer>

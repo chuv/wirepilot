@@ -1,6 +1,7 @@
+import { t, quote } from './i18n.ts'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, ChevronDown, Trash2, X, Waypoints, Plug, FileCode2 } from 'lucide-react'
-import { countries, nextId, providerError, kindLabels, countryName, dnsMode, AUTO_DNS_HINT } from './model'
+import { countries, nextId, providerError, kindLabels, countryName, dnsMode, autoDnsHint } from './model'
 import type { Country, Provider, TargetKind } from './model'
 import { sameOptions } from './routing'
 import { problem, type Pilot } from './usePilot'
@@ -30,7 +31,7 @@ export function Modal({ title, children, close }: { title: string; children: Rea
       <div className="dialog-core">
         <header>
           <h2 id={heading}>{title}</h2>
-          <button className="icon-btn" aria-label="Закрыть" onClick={close}>
+          <button className="icon-btn" aria-label={t('Закрыть')} onClick={close}>
             <X size={20} />
           </button>
         </header>
@@ -51,15 +52,15 @@ export function CopyButton({ text, p }: { text: string; p: Pilot }) {
       clearTimeout(timer.current)
       timer.current = window.setTimeout(() => setCopied(false), 1800)
     } catch {
-      p.notify('Скопируй адрес вручную: ' + text, true)
+      p.notify(t('Скопируй адрес вручную:') + ' ' + text, true)
     }
   }
   return (
     <button
       className="icon-btn copy"
       onClick={copy}
-      aria-label={'Скопировать ' + text}
-      title={copied ? 'Скопировано' : 'Скопировать адрес'}
+      aria-label={t('Скопировать') + ' ' + text}
+      title={copied ? t('Скопировано') : t('Скопировать адрес')}
     >
       {copied ? <Check size={18} /> : <Copy size={18} />}
     </button>
@@ -136,7 +137,7 @@ export function Question({
       )}
       <footer>
         <button className="secondary" disabled={busy} onClick={close}>
-          Отмена
+          {t('Отмена')}
         </button>
         <button className={danger ? 'danger' : 'primary'} disabled={busy} onClick={() => void submit()}>
           {ok}
@@ -158,7 +159,7 @@ export function ProviderForm({
     item ?? {
       id: nextId(c.providers),
       title: '',
-      source: 'Вручную',
+      source: t('Вручную'),
       country: 'local',
       selected: 0,
     },
@@ -195,19 +196,20 @@ export function ProviderForm({
   if (deleting && item)
     return (
       <Question
-        title="Удалить провайдера?"
+        title={t('Удалить провайдера?')}
         body={
-          '«' +
-          item.title +
-          '» и его локальная копия будут удалены с этого устройства. ' +
+          quote(item.title) +
+          ' ' +
+          t('и его локальная копия будут удалены с этого устройства.') +
+          ' ' +
           (c.route[0] === item.id
             ? promoted
-              ? 'Основным станет «' + promoted.title + '». '
-              : 'Основного провайдера нужно будет выбрать заново. '
+              ? t('Основным станет') + ' ' + quote(promoted.title) + '. '
+              : t('Основного провайдера нужно будет выбрать заново.') + ' '
             : '') +
-          'Правила приложений сохранятся.'
+          t('Правила приложений сохранятся.')
         }
-        ok="Удалить"
+        ok={t('Удалить')}
         danger
         close={() => setDeleting(false)}
         confirm={async () => {
@@ -218,23 +220,27 @@ export function ProviderForm({
     )
   return (
     <Modal
-      title={item ? 'Настройки провайдера' : 'Новый провайдер'}
+      title={item ? t('Настройки провайдера') : t('Новый провайдер')}
       close={() => {
         if (!saving) close()
       }}
     >
       <p className="explain">
         {p.mode === 'demo'
-          ? 'В демо используй вымышленные названия.'
+          ? t('В демо используй вымышленные названия.')
           : item?.sourceId
             ? (p.mac
-                ? 'Профиль зашифрован. Ключ хранится в Связке ключей macOS.'
-                : 'WirePilot хранит зашифрованную копию для твоей учётной записи Windows.') +
-              (item.servers ? ' Серверов в списке — ' + item.servers + '.' : ' Подписка ещё не загружена.')
-            : 'Параметры сохранятся как план. Сетевые подключения здесь отключены.'}
+                ? t('Профиль зашифрован. Ключ хранится в Связке ключей macOS.')
+                : t('WirePilot хранит зашифрованную копию для твоей учётной записи Windows.')) +
+              (item.servers
+                ? ' ' + t('Серверов в списке —') + ' ' + item.servers + '.'
+                : ' ' + t('Подписка ещё не загружена.'))
+            : t('Параметры сохранятся как план. Сетевые подключения здесь отключены.')}
       </p>
       {item && p.activeSource(item.id) && (
-        <p className="explain warn">Для удаления выбери другого провайдера или поставь этого на паузу.</p>
+        <p className="explain warn">
+          {t('Для удаления выбери другого провайдера или поставь этого на паузу.')}
+        </p>
       )}
       <form
         onSubmit={(e) => {
@@ -243,29 +249,32 @@ export function ProviderForm({
         }}
       >
         <label>
-          Название
+          {t('Название')}
           <input
             data-focus
             required
             maxLength={42}
             value={form.title}
-            placeholder="Например, Основной сервер"
+            placeholder={t('Например, Основной сервер')}
             onChange={(e) => set({ title: e.target.value })}
           />
         </label>
         <div className="fields">
           <label>
-            Источник
+            {t('Источник')}
             <input value={item?.kind ? kindLabels[item.kind] : form.source} readOnly />
           </label>
           {item?.servers ? (
             <label>
-              Выбранная страна
-              <input value={item.country === 'local' ? 'Не указана' : countryName(item.country)} readOnly />
+              {t('Выбранная страна')}
+              <input
+                value={item.country === 'local' ? t('Не указана') : countryName(item.country)}
+                readOnly
+              />
             </label>
           ) : (
             <label>
-              Локация
+              {t('Локация')}
               <select value={form.country} onChange={(e) => set({ country: e.target.value as Country })}>
                 {Object.entries(countries).map(([v, name]) => (
                   <option key={v} value={v}>
@@ -279,7 +288,7 @@ export function ProviderForm({
         {p.desktop && !!item?.servers && (
           <div className="provider-options">
             <label>
-              DNS для адреса VPN-сервера
+              {t('DNS для адреса VPN-сервера')}
               <select
                 disabled={saving}
                 value={dnsMode(form)}
@@ -287,32 +296,32 @@ export function ProviderForm({
                   set({ secureDns: e.target.value === 'https', systemDns: e.target.value === 'system' })
                 }
               >
-                <option value="auto">Автоматически</option>
-                <option value="system">Только системный</option>
-                <option value="https">Cloudflare по HTTPS</option>
+                <option value="auto">{t('Автоматически')}</option>
+                <option value="system">{t('Только системный')}</option>
+                <option value="https">{t('Cloudflare по HTTPS')}</option>
               </select>
             </label>
             <small>
               {form.secureDns
-                ? 'WirePilot отправит Cloudflare публичное имя VPN-сервера до подключения.'
+                ? t('WirePilot отправит Cloudflare публичное имя VPN-сервера до подключения.')
                 : form.systemDns
-                  ? 'WirePilot использует только системный DNS для имени VPN-сервера.'
-                  : AUTO_DNS_HINT}
+                  ? t('WirePilot использует только системный DNS для имени VPN-сервера.')
+                  : autoDnsHint()}
             </small>
           </div>
         )}
         {editConfig && p.desktop && item?.sourceId && (
           <button type="button" disabled={saving} className="secondary" onClick={editConfig}>
             <FileCode2 size={16} />
-            Конфигурация
+            {t('Конфигурация')}
           </button>
         )}
         {error && <p role="alert">{error}</p>}
         <footer>
           {item && (
             <button
-              title="Удалить провайдера"
-              aria-label="Удалить провайдера"
+              title={t('Удалить провайдера')}
+              aria-label={t('Удалить провайдера')}
               disabled={saving || p.activeSource(item.id)}
               type="button"
               className="icon-btn delete"
@@ -322,10 +331,10 @@ export function ProviderForm({
             </button>
           )}
           <button type="button" disabled={saving} className="secondary" onClick={back ?? close}>
-            {back ? 'Назад' : 'Отмена'}
+            {back ? t('Назад') : t('Отмена')}
           </button>
           <button type="submit" disabled={saving || !!p.busy} className="primary">
-            {saving ? 'Сохраняю…' : item ? 'Сохранить' : 'Добавить провайдера'}
+            {saving ? t('Сохраняю…') : item ? t('Сохранить') : t('Добавить провайдера')}
           </button>
         </footer>
       </form>
@@ -338,7 +347,7 @@ export function Target({
   onChange,
   disabled = false,
   compact = false,
-  label = 'Выход',
+  label = t('Выход'),
 }: {
   value: TargetKind
   onChange: (v: TargetKind) => void
@@ -349,7 +358,7 @@ export function Target({
   return (
     <div className={'target' + (compact ? ' compact' : '')}>
       {value === 'proxy' ? <Plug className="on" size={16} /> : <Waypoints size={17} />}
-      <span>{value === 'proxy' ? 'Через прокси' : 'Напрямую'}</span>
+      <span>{value === 'proxy' ? t('Через прокси') : t('Напрямую')}</span>
       <ChevronDown size={15} />
       <select
         aria-label={label}
@@ -357,8 +366,8 @@ export function Target({
         value={value}
         onChange={(e) => onChange(e.target.value as TargetKind)}
       >
-        <option value="proxy">Через прокси</option>
-        <option value="direct">Напрямую</option>
+        <option value="proxy">{t('Через прокси')}</option>
+        <option value="direct">{t('Напрямую')}</option>
       </select>
     </div>
   )

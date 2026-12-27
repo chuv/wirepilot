@@ -1,3 +1,4 @@
+import { type Message, t, language } from './i18n.ts'
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Copy, Trash2 } from 'lucide-react'
@@ -16,7 +17,7 @@ type EventRow = {
   detail: number | null
 }
 
-const operations: Record<string, string> = {
+const operations: Record<string, Message> = {
   engine: 'Ошибка соединения ядра',
   candidate_engine: 'Проверка нового сервера',
   candidate_confirmed: 'Новый сервер прошёл проверку',
@@ -53,7 +54,7 @@ const operations: Record<string, string> = {
   refresh: 'Обновление подписки',
   import_source: 'Импорт провайдера',
 }
-const transport: Record<string, string> = {
+const transport: Record<string, Message> = {
   udp_owner: 'Не подтверждён владелец порта UDP',
   udp_open: 'Не удалось открыть UDP для текущего подключения',
   udp_drop: 'Пакет не отправлен при смене подключения или занятом сокете',
@@ -72,34 +73,53 @@ const transport: Record<string, string> = {
   other: 'Ошибка соединения',
 }
 function reason(row: EventRow) {
-  if (row.status === 'ok') return 'Операция выполнена'
-  if (Object.hasOwn(transport, row.status)) return transport[row.status]
+  if (row.status === 'ok') return t('Операция выполнена')
+  if (Object.hasOwn(transport, row.status)) return t(transport[row.status])
   return problem(row.status)
 }
 const causes: Record<number, string> = {
   6: 'DNS',
-  7: 'Отказ подключения',
+  get 7() {
+    return t('Отказ подключения')
+  },
   16: 'HTTP/2',
-  18: 'Неполный ответ',
-  28: 'Тайм-аут',
-  35: 'Ошибка TLS',
-  52: 'Пустой ответ',
-  55: 'Отправка',
-  56: 'Получение',
-  60: 'Сертификат TLS',
-  92: 'Обрыв HTTP/2',
+  get 18() {
+    return t('Неполный ответ')
+  },
+  get 28() {
+    return t('Тайм-аут')
+  },
+  get 35() {
+    return t('Ошибка TLS')
+  },
+  get 52() {
+    return t('Пустой ответ')
+  },
+  get 55() {
+    return t('Отправка')
+  },
+  get 56() {
+    return t('Получение')
+  },
+  get 60() {
+    return t('Сертификат TLS')
+  },
+  get 92() {
+    return t('Обрыв HTTP/2')
+  },
   97: 'SOCKS5',
 }
 function describe(row: EventRow) {
   if (row.event === 'udp')
     return (
-      'UDP через перехват · к движку ' +
+      t('UDP через перехват · к движку') +
+      ' ' +
       (row.count ?? 0) +
-      ' · обратно ' +
+      (' ' + t('· обратно') + ' ') +
       (row.detail ?? 0) +
       (row.status === 'ok' ? '' : ' · ' + reason(row))
     )
-  const values = [operations[row.event] ?? row.event]
+  const values = [Object.hasOwn(operations, row.event) ? t(operations[row.event]) : row.event]
   const engine = row.event === 'engine' || row.event === 'candidate_engine'
   if (
     row.status !== 'ok' &&
@@ -110,15 +130,16 @@ function describe(row: EventRow) {
       row.status === 'engine_probe_failed')
   )
     values.push(reason(row))
-  if (row.provider != null) values.push('провайдер №' + row.provider)
-  if (row.node != null) values.push('сервер №' + row.node)
-  if (row.port != null) values.push('порт ' + row.port)
-  if (row.count != null) values.push((engine ? 'ошибок с начала подключения ' : 'правил ') + row.count)
+  if (row.provider != null) values.push(t('провайдер №') + row.provider)
+  if (row.node != null) values.push(t('сервер №') + row.node)
+  if (row.port != null) values.push(t('порт') + ' ' + row.port)
+  if (row.count != null)
+    values.push((engine ? t('ошибок с начала подключения') + ' ' : t('правил') + ' ') + row.count)
   if (row.detail != null)
     values.push(
       row.detail >= 100 ? 'HTTP ' + row.detail : (causes[row.detail] ?? 'curl') + ' (' + row.detail + ')',
     )
-  values.push(row.elapsed + ' мс')
+  values.push(row.elapsed + (' ' + t('мс')))
   return values.join(' · ')
 }
 export function Diagnostics({ visible }: { visible: boolean }) {
@@ -157,9 +178,9 @@ export function Diagnostics({ visible }: { visible: boolean }) {
         .map((e) => [new Date(e.at).toISOString(), e.event, e.status, describe(e)].join('  '))
         .join('\n')
       await navigator.clipboard.writeText(text)
-      setMessage('Скопировано строк · ' + shown.length)
+      setMessage(t('Скопировано строк ·') + ' ' + shown.length)
     } catch {
-      setMessage('Нет доступа к буферу. Выдели строки вручную.')
+      setMessage(t('Нет доступа к буферу. Выдели строки вручную.'))
     }
   }
   const clear = async () => {
@@ -170,9 +191,9 @@ export function Diagnostics({ visible }: { visible: boolean }) {
     try {
       await invoke('clear_diagnostic_log')
       setEntries([])
-      setMessage('История очищена')
+      setMessage(t('История очищена'))
     } catch {
-      setMessage('Не удалось очистить журнал')
+      setMessage(t('Не удалось очистить журнал'))
     } finally {
       setConfirm(false)
     }
@@ -180,35 +201,35 @@ export function Diagnostics({ visible }: { visible: boolean }) {
   return (
     <div className="network-history">
       <div className="diagnostic-actions">
-        <strong>Диагностика сети</strong>
+        <strong>{t('Диагностика сети')}</strong>
         <label>
-          <input type="checkbox" checked={onlyErrors} onChange={() => errorsOnly(!onlyErrors)} /> Только
-          ошибки
+          <input type="checkbox" checked={onlyErrors} onChange={() => errorsOnly(!onlyErrors)} />
+          {' ' + t('Только ошибки')}
         </label>
         <button className="text-btn" disabled={!shown.length} onClick={copy}>
           <Copy size={14} />
-          Копировать
+          {t('Копировать')}
         </button>
         <button className="text-btn" disabled={!entries.length} onClick={clear}>
           <Trash2 size={14} />
-          {confirm ? 'Удалить историю?' : 'Очистить историю'}
+          {confirm ? t('Удалить историю?') : t('Очистить историю')}
         </button>
         {confirm && (
           <button className="text-btn" onClick={() => setConfirm(false)}>
-            Отмена
+            {t('Отмена')}
           </button>
         )}
       </div>
       <small role="status">
         {error
-          ? 'Нет доступа к локальному журналу.'
-          : message || 'Последние 500 событий сохраняются на компьютере. Время включает всю операцию.'}
+          ? t('Нет доступа к локальному журналу.')
+          : message || t('Последние 500 событий сохраняются на компьютере. Время включает всю операцию.')}
       </small>
       <div className="diagnostic-lines">
         {shown.map((e, i) => (
           <div key={i} className={e.status === 'ok' ? '' : 'diagnostic-error'}>
             <time>
-              {new Date(e.at).toLocaleString('ru-RU', {
+              {new Date(e.at).toLocaleString(language, {
                 month: '2-digit',
                 day: '2-digit',
                 hour: '2-digit',
@@ -220,7 +241,7 @@ export function Diagnostics({ visible }: { visible: boolean }) {
             <code title={reason(e)}>{e.status}</code>
           </div>
         ))}
-        {!shown.length && <small>{onlyErrors ? 'Ошибок нет' : 'Записей пока нет'}</small>}
+        {!shown.length && <small>{onlyErrors ? t('Ошибок нет') : t('Записей пока нет')}</small>}
       </div>
     </div>
   )

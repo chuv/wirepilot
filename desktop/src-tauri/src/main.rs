@@ -7,6 +7,7 @@ mod health;
 mod imports;
 #[cfg(any(windows, target_os = "macos"))]
 mod local;
+mod locale;
 #[cfg(target_os = "macos")]
 mod mac_system;
 #[cfg(target_os = "macos")]
@@ -71,6 +72,7 @@ impl Desktop {
 
 #[derive(Serialize)]
 struct Environment {
+    language: locale::Language,
     #[cfg(any(windows, target_os = "macos"))]
     updates: bool,
     core: bool,
@@ -109,6 +111,7 @@ async fn environment() -> Result<Environment> {
         #[cfg(target_os = "macos")]
         let (live, admin, conflict) = (core, false, false);
         Ok(Environment {
+            language: locale::Language::system(),
             #[cfg(any(windows, target_os = "macos"))]
             updates: live && core && updates::configured(),
             #[cfg(target_os = "macos")]
@@ -264,6 +267,25 @@ async fn ping_node(
 }
 
 #[tauri::command]
+async fn probe_candidate(app: AppHandle, active: Value, candidate: Value) -> Result<Value> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return blocking(move || {
+        session::probe_candidate(
+            &app.state::<Desktop>().core,
+            &source_dir(&app)?,
+            active,
+            candidate,
+        )
+    })
+    .await;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, active, candidate);
+        Err("probe_unavailable")
+    }
+}
+
+#[tauri::command]
 async fn discover_rules() -> Result<Vec<rule_sources::Source>> {
     blocking(rule_sources::discover).await
 }
@@ -278,9 +300,9 @@ async fn choose_rule_file() -> Result<Option<rule_sources::Import>> {
     #[cfg(any(windows, target_os = "macos"))]
     return blocking(|| {
         let Some(file) = rfd::FileDialog::new()
-            .set_title("Выбрать файл правил")
+            .set_title(locale::text("Выбрать файл правил", "Choose a rule file"))
             .add_filter(
-                "ProxyBridge и Proxifier",
+                locale::text("ProxyBridge и Proxifier", "ProxyBridge and Proxifier"),
                 &["json", "pbprofile", "ppx", "xml"],
             )
             .pick_file()
@@ -359,8 +381,8 @@ async fn choose_path() -> Result<Option<String>> {
     blocking(|| {
         #[cfg(target_os = "macos")]
         let Some(file) = rfd::FileDialog::new()
-            .set_title("Выбрать приложение")
-            .add_filter("Приложения", &["app"])
+            .set_title(locale::text("Выбрать приложение", "Choose an application"))
+            .add_filter(locale::text("Приложения", "Applications"), &["app"])
             .pick_file()
         else {
             return Ok(None);
@@ -375,8 +397,11 @@ async fn choose_path() -> Result<Option<String>> {
         }
         #[cfg(not(target_os = "macos"))]
         let Some(file) = rfd::FileDialog::new()
-            .set_title("Выбрать приложение")
-            .add_filter("Приложения Windows", &["exe"])
+            .set_title(locale::text("Выбрать приложение", "Choose an application"))
+            .add_filter(
+                locale::text("Приложения Windows", "Windows applications"),
+                &["exe"],
+            )
             .pick_file()
         else {
             return Ok(None);
@@ -458,6 +483,8 @@ fn main() {
         .manage(Desktop::default())
         .invoke_handler(tauri::generate_handler![
             environment,
+            locale::set_language,
+            locale::notify_route_change,
             #[cfg(any(windows, target_os = "macos"))]
             updates::check_update,
             #[cfg(any(windows, target_os = "macos"))]
@@ -475,6 +502,7 @@ fn main() {
             edit_config,
             refresh_source,
             ping_node,
+            probe_candidate,
             cisco_status,
             cisco_set,
             #[cfg(any(windows, target_os = "macos"))]
@@ -504,11 +532,14 @@ fn main() {
         .setup(|app| {
             #[cfg(any(windows, target_os = "macos"))]
             diagnostics::Entry::new("launch", std::time::Instant::now()).write(app.handle());
-            let open = MenuItem::with_id(app, "open", "Открыть WirePilot", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Завершить WirePilot", true, None::<&str>)?;
+            let language = locale::Language::system();
+            language.select();
+            let open = MenuItem::with_id(app, "open", language.open(), true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", language.quit(), true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
+            app.manage(locale::TrayLabels { open, quit });
             let icon = app.default_window_icon().ok_or("missing app icon")?.clone();
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id("wirepilot")
                 .icon(icon)
                 .tooltip("WirePilot")
                 .menu(&menu)

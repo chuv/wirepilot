@@ -1,3 +1,4 @@
+import { t, language } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Eye, EyeOff, KeyRound, RefreshCw, Save } from 'lucide-react'
@@ -35,13 +36,13 @@ export function quota(value: Quota): Quota {
 }
 
 function bytes(value: number) {
-  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ']
+  const units = [t('Б'), t('КБ'), t('МБ'), t('ГБ'), t('ТБ'), t('ПБ')]
   let i = 0
   while (value >= 1024 && i < units.length - 1) {
     i++
     value /= 1024
   }
-  return value.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ' + units[i]
+  return value.toLocaleString(language, { maximumFractionDigits: 2 }) + ' ' + units[i]
 }
 
 export function SubscriptionInfo({ item }: { item: Provider }) {
@@ -67,20 +68,25 @@ export function SubscriptionInfo({ item }: { item: Provider }) {
   const end = expire && expire <= 8_640_000_000_000 ? new Date(expire * 1000) : undefined
   const expired = !!end && end.getTime() <= Date.now()
   const parts: string[] = []
-  if (end) parts.push((expired ? 'Истекла ' : 'До ') + end.toLocaleDateString('ru-RU'))
+  if (end) parts.push((expired ? t('Истекла') + ' ' : t('До') + ' ') + end.toLocaleDateString(language))
   if (used !== undefined && (used > 0 || total))
-    parts.push((total ? '' : 'Использовано ') + bytes(used) + (total ? ' из ' + bytes(total) : ''))
-  else if (total) parts.push('Лимит ' + bytes(total))
-  if (skipped) parts.push('Пропущено серверов — ' + skipped)
+    parts.push(
+      (total ? '' : t('Использовано') + ' ') +
+        bytes(used) +
+        (total ? ' ' + t('из') + ' ' + bytes(total) : ''),
+    )
+  else if (total) parts.push(t('Лимит') + ' ' + bytes(total))
+  if (skipped) parts.push(t('Пропущено серверов —') + ' ' + skipped)
   if (saved && saved.id === item.sourceId && item.kind === 'subscription') {
     const updated = counter(saved.refreshed_at)
     if (updated && updated <= 8_640_000_000_000)
       parts.push(
-        'Обновлено ' +
-          new Date(updated * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }),
+        t('Обновлено') +
+          ' ' +
+          new Date(updated * 1000).toLocaleString(language, { dateStyle: 'short', timeStyle: 'short' }),
       )
     const hours = counter(saved.interval_hours)
-    if (hours) parts.push('Интервал у провайдера — ' + hours + ' ч')
+    if (hours) parts.push(t('Интервал у провайдера —') + ' ' + hours + (' ' + t('ч')))
   }
   if (!parts.length) return null
   const warning = expired || !!skipped || !!(total && used !== undefined && used >= total)
@@ -89,7 +95,7 @@ export function SubscriptionInfo({ item }: { item: Provider }) {
     <small className={'subscription-info' + (warning ? ' warn' : '')} title={label}>
       {label}
       {!!total && used !== undefined && (
-        <progress value={Math.min(used, total)} max={total} aria-label="Расход трафика" />
+        <progress value={Math.min(used, total)} max={total} aria-label={t('Расход трафика')} />
       )}
     </small>
   )
@@ -167,7 +173,7 @@ export function ConfigEditor({ p, item, close }: Props) {
     try {
       if (action === 'save' && (!visible || !field.current?.value.trim())) throw Error('missing_nodes')
       if (action === 'save' && new TextEncoder().encode(field.current!.value).length > 2 * 1024 * 1024) {
-        fail('Размер конфигурации превышает 2 МБ.')
+        fail(t('Размер конфигурации превышает 2 МБ.'))
         wait(undefined)
         return
       }
@@ -209,7 +215,7 @@ export function ConfigEditor({ p, item, close }: Props) {
     } catch (e) {
       fail(
         created && !(await remove(created))
-          ? 'Не удалось удалить временную зашифрованную копию.'
+          ? t('Не удалось удалить временную зашифрованную копию.')
           : problem(e),
       )
       wait(undefined)
@@ -217,24 +223,25 @@ export function ConfigEditor({ p, item, close }: Props) {
     }
     clear()
     const removed = await remove(id)
-    if (!removed) p.notify('Изменения сохранены. Не удалось удалить старую зашифрованную копию.', true)
-    else if (reset) p.notify('Прежний узел изменился. Выбран первый сервер в списке.', true)
-    else if (skipped) p.notify('Конфигурация сохранена. Пропущено серверов — ' + skipped, true)
+    if (!removed) p.notify(t('Изменения сохранены. Не удалось удалить старую зашифрованную копию.'), true)
+    else if (reset) p.notify(t('Прежний узел изменился. Выбран первый сервер в списке.'), true)
+    else if (skipped) p.notify(t('Конфигурация сохранена. Пропущено серверов —') + ' ' + skipped, true)
     // Replacing a live provider already reports the connectivity check.
-    else if (!active) p.notify(action === 'save' ? 'Локальная конфигурация сохранена' : 'Подписка обновлена')
+    else if (!active)
+      p.notify(action === 'save' ? t('Локальная конфигурация сохранена') : t('Подписка обновлена'))
     close()
   }
   return (
-    <Modal title={'Конфигурация · ' + item.title} close={dismiss}>
+    <Modal title={t('Конфигурация ·') + ' ' + item.title} close={dismiss}>
       <div className="config-editor">
         <SubscriptionInfo item={item} />
         {!visible && (
           <div className="config-privacy">
             <KeyRound size={20} />
             <span>
-              <b>Конфигурация может содержать ключи и пароли</b>
+              <b>{t('Конфигурация может содержать ключи и пароли')}</b>
               <small>
-                Открой её, только если никто не видит экран. Правки сохраняются на этом компьютере.
+                {t('Открой её, только если никто не видит экран. Правки сохраняются на этом компьютере.')}
               </small>
             </span>
           </div>
@@ -248,22 +255,22 @@ export function ConfigEditor({ p, item, close }: Props) {
           spellCheck={false}
           autoCapitalize="off"
           translate="no"
-          aria-label="Текст конфигурации"
+          aria-label={t('Текст конфигурации')}
           onChange={() => mark(true)}
         />
         {visible && (
-          <small>Проверь изменения перед сохранением. Оригинал у провайдера останется прежним.</small>
+          <small>{t('Проверь изменения перед сохранением. Оригинал у провайдера останется прежним.')}</small>
         )}
-        {!visible && dirty && !confirm && <small>В редакторе есть несохранённые изменения.</small>}
+        {!visible && dirty && !confirm && <small>{t('В редакторе есть несохранённые изменения.')}</small>}
         {active && (
           <small className="warn">
-            При сохранении или обновлении прокси переподключится. Открытые соединения могут прерваться.
+            {t('При сохранении или обновлении прокси переподключится. Открытые соединения могут прерваться.')}
           </small>
         )}
         {p.editingLocked && (
           <small className="warn">
-            Для изменения конфигурации{' '}
-            {p.hasInterception ? 'восстанови перехват или заверши сессию.' : 'заверши сессию.'}
+            {t('Для изменения конфигурации')}{' '}
+            {p.hasInterception ? t('восстанови перехват или заверши сессию.') : t('заверши сессию.')}
           </small>
         )}
         {error && (
@@ -275,12 +282,12 @@ export function ConfigEditor({ p, item, close }: Props) {
           <>
             <small className="warn">
               {confirm === 'refresh'
-                ? 'Загрузить подписку заново? Локальные правки заменятся данными провайдера.'
-                : 'Закрыть без сохранения изменений?'}
+                ? t('Загрузить подписку заново? Локальные правки заменятся данными провайдера.')
+                : t('Закрыть без сохранения изменений?')}
             </small>
             <footer>
               <button type="button" className="secondary" onClick={() => ask(undefined)}>
-                Отмена
+                {t('Отмена')}
               </button>
               {confirm === 'refresh' ? (
                 <button
@@ -289,7 +296,7 @@ export function ConfigEditor({ p, item, close }: Props) {
                   disabled={locked}
                   onClick={() => void apply('refresh')}
                 >
-                  Обновить
+                  {t('Обновить')}
                 </button>
               ) : (
                 <button
@@ -300,7 +307,7 @@ export function ConfigEditor({ p, item, close }: Props) {
                     close()
                   }}
                 >
-                  Закрыть без сохранения
+                  {t('Закрыть без сохранения')}
                 </button>
               )}
             </footer>
@@ -310,7 +317,7 @@ export function ConfigEditor({ p, item, close }: Props) {
             {!visible && item.kind === 'subscription' && (
               <button type="button" className="secondary" disabled={locked} onClick={() => ask('refresh')}>
                 <RefreshCw size={15} />
-                {busy === 'refresh' ? 'Обновляю…' : 'Обновить подписку'}
+                {busy === 'refresh' ? t('Обновляю…') : t('Обновить подписку')}
               </button>
             )}
             {!visible ? (
@@ -321,7 +328,7 @@ export function ConfigEditor({ p, item, close }: Props) {
                 onClick={() => void reveal()}
               >
                 <Eye size={16} />
-                {busy === 'load' ? 'Читаю…' : 'Показать конфиг'}
+                {busy === 'load' ? t('Читаю…') : t('Показать конфиг')}
               </button>
             ) : (
               <>
@@ -332,7 +339,7 @@ export function ConfigEditor({ p, item, close }: Props) {
                   onClick={() => (dirty ? show(false) : clear())}
                 >
                   <EyeOff size={16} />
-                  Скрыть
+                  {t('Скрыть')}
                 </button>
                 <button
                   type="button"
@@ -341,7 +348,7 @@ export function ConfigEditor({ p, item, close }: Props) {
                   onClick={() => void apply('save')}
                 >
                   <Save size={16} />
-                  {busy === 'save' ? 'Сохраняю…' : 'Сохранить локально'}
+                  {busy === 'save' ? t('Сохраняю…') : t('Сохранить локально')}
                 </button>
               </>
             )}

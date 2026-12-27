@@ -116,6 +116,113 @@ export function binding(report: Reply, candidates: Provider[]) {
 
 type Send = (command: object) => Promise<Reply>
 
+export const PROBE_INTERVAL = 120_000
+const RELAPSE_WINDOW = 15 * 60_000
+const MAX_COOLDOWN = 60 * 60_000
+const MAX_TRIALS = 3
+const REQUIRED_SUCCESSES = 3
+
+type Trial = ReturnType<typeof endpoint> & { port: number }
+type Check = (request: { active: Trial; candidate: Trial }) => Promise<{ method: string; ms: number }>
+
+// Each observation is scoped to this session and the user's current queue.
+// The policy only nominates a candidate. The existing replace path verifies
+// the process it actually promotes, including after the last successful trial.
+export class PriorityRecovery {
+  private samples = new Map<number, { at: number; successes: number }>()
+  private cooldowns = new Map<number, { until: number; duration: number }>()
+  private restored?: { id: number; at: number }
+  private previous?: number
+  private generation = 0
+  private running = false
+
+  reset() {
+    this.generation++
+    this.samples.clear()
+    this.cooldowns.clear()
+    this.restored = undefined
+    this.previous = undefined
+  }
+
+  switched(from: number, to: number, recovered: boolean, now = Date.now()) {
+    this.generation++
+    this.samples.clear()
+    this.previous = now
+    // A provider that failed soon after a return must sit out for 15, 30,
+    // then 60 minutes. A healthy run clears that provider's penalty.
+    if (!recovered) {
+      if (this.restored?.id === from && now - this.restored.at < RELAPSE_WINDOW) {
+        const last = this.cooldowns.get(from)?.duration
+        const duration = last ? Math.min(MAX_COOLDOWN, 2 * last) : RELAPSE_WINDOW
+        this.cooldowns.set(from, { until: now + duration, duration })
+      } else {
+        this.cooldowns.delete(from)
+      }
+    }
+    this.restored = recovered ? { id: to, at: now } : undefined
+  }
+
+  async next(queue: Provider[], active: Binding, check: Check, current: () => boolean, now = Date.now()) {
+    if (this.running || !current()) return
+    const index = queue.findIndex((p) => !p.paused && hasNode(p) && sameEndpoint(active, p))
+    if (index <= 0) return
+    if (this.previous !== undefined) {
+      const gap = now - this.previous
+      if (gap < 0) this.reset()
+      // Allow for small variations in the active probe's completion time.
+      else if (gap < PROBE_INTERVAL * 0.75) return
+      // Discard evidence across sleep, hibernation or a missed round.
+      else if (gap >= 2 * PROBE_INTERVAL) this.samples.clear()
+    }
+    this.previous = now
+    const generation = this.generation
+    const fresh = () => this.generation === generation && current()
+    const earlier = queue
+      .slice(0, index)
+      .filter(
+        (p) =>
+          !p.paused &&
+          hasNode(p) &&
+          p.sourceId !== active.source &&
+          (this.cooldowns.get(p.id)?.until ?? 0) <= now,
+      )
+    // Finish promising streaks and rotate untested or failed candidates so a
+    // large queue never requires starting an engine for every entry at once.
+    const rank = (p: Provider) => {
+      const sample = this.samples.get(p.id)
+      return sample?.successes ? -2 : (sample?.at ?? -1)
+    }
+    const batch = [...earlier].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TRIALS)
+    this.running = true
+    try {
+      for (const p of earlier) {
+        if (!batch.includes(p)) continue
+        if (!fresh()) return
+        let healthy = false
+        try {
+          const result = await check({
+            active: { port: active.port, ...endpoint(queue[index]) },
+            candidate: { port: active.port, ...endpoint(p) },
+          })
+          healthy = result.method === 'https' && Number.isSafeInteger(result.ms) && result.ms > 0
+        } catch {
+          // A failed private trial says nothing about the live route.
+        }
+        if (!fresh()) return
+        const hits = healthy ? (this.samples.get(p.id)?.successes ?? 0) + 1 : 0
+        this.samples.set(p.id, { at: now, successes: hits })
+        if (hits >= REQUIRED_SUCCESSES) {
+          this.samples.clear()
+          return p
+        }
+      }
+    } finally {
+      if (!fresh()) this.samples.clear()
+      this.running = false
+    }
+  }
+}
+
 // Status reports contain a cumulative counter, omitted when it hasn't
 // changed. A new process or a long gap starts a fresh observation window.
 export class ProbeWindow {
@@ -225,9 +332,8 @@ export async function checkRoute(
     try {
       // The desktop backend can verify the candidate in the same process
       // it promotes. Never repeat the HTTPS request for a confirmed switch.
-      const report = replaced?.latency_ms !== undefined
-        ? replaced
-        : requireOk(await send({ op: 'probe', ...args }))
+      const report =
+        replaced?.latency_ms !== undefined ? replaced : requireOk(await send({ op: 'probe', ...args }))
       if (report.suspended) throw Error('held')
       const ms = report.latency_ms
       if (ms === undefined || !Number.isFinite(ms) || ms < 1) throw Error('mismatch')

@@ -56,7 +56,7 @@ fn choose_identity(
             .map(|(i, (id, label))| {
                 let short: String = label.trim().chars().take(32).collect();
                 let name = if short.is_empty() {
-                    "Без имени"
+                    crate::locale::text("Без имени", "Unnamed")
                 } else {
                     &short
                 };

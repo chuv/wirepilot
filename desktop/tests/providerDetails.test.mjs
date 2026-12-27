@@ -16,7 +16,7 @@ after(async () => await browser?.close())
 
 // Exercise the real packaged UI with no core, real profiles or network.
 async function open(t) {
-  const page = await browser.newPage({ offline: true })
+  const page = await browser.newPage({ locale: 'ru-RU', offline: true })
   page.setDefaultTimeout(4000)
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))

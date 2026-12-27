@@ -1,53 +1,63 @@
-# WirePilot
+# <img src="desktop/src-tauri/icons/icon.png" width="38" alt=""> WirePilot
 
-WirePilot routes selected apps through a proxy on Windows x64 and Macs with Apple silicon. Other apps keep using the operating system’s routes. You can connect to a VPN independently and leave the system proxy settings unchanged.
+**Route selected apps through a proxy on Windows and macOS.** WirePilot lets you choose which apps use a provider and which follow the system route. It can switch to a backup when the connection fails and return when the preferred provider is stable. Your system proxy stays unchanged, and you can manage a work VPN separately.
 
-![WirePilot’s Russian-language dashboard showing two demo providers and four per-app routing rules](docs/overview.png)
+[Download the latest release](https://github.com/chuv/wirepilot/releases/latest) · [Mac installation guide](docs/install-macos.md) · [Supported providers](docs/import.md)
 
-## Features
+![WirePilot in English showing a primary and backup provider, an active work VPN, three applications using the proxy and Chrome using the direct route](docs/overview.png)
 
-- **Local proxy.** HTTP CONNECT and SOCKS5 share a single port on `127.0.0.1`. WirePilot looks for a free port starting at 2316.
-- **Provider import.** Copy providers from installed apps, paste a link or open a configuration file or QR code. WirePilot supports VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard and AmneziaWG. You can also import compatible AmneziaVPN client exports. See [supported formats and limits](docs/import.md).
-- **Failover.** WirePilot checks the active connection over HTTPS. If it fails, WirePilot tries backup servers in order. You choose when to switch back to the primary server.
-- **Per-app routing.** The first enabled rule that matches an app determines whether its traffic goes through the proxy or follows the direct route. [Copy application rules](docs/import.md#application-rules) from ProxyBridge 3 or 4 and Proxifier on Windows and macOS.
-- **Optional VPN.** Control an existing Cisco Secure Client installation or use OpenConnect with a compatible VPN and a client certificate.
+## Install
 
-## Install and run
+Open [GitHub Releases](https://github.com/chuv/wirepilot/releases/latest) and expand **Assets**. Download the installer for your platform and `SHA256SUMS.txt`. [Verify the download](docs/releases.md#verify-a-manual-download) before running it.
 
-Download the installer for your platform from the [latest stable release](https://github.com/chuv/wirepilot/releases/latest) or [build from source](desktop/BUILD.md). If you run a version older than 0.7.4, install the new version manually once to get in-app updates.
-
-Verify the download before running it. Neither installer has an OS publisher signature. The macOS app has an ad hoc signature and has not been notarized by Apple. Keep OS protections enabled. See the [release guide](docs/releases.md) for verification and rollback instructions.
-
-| | Windows x64 | macOS 13+ on Apple silicon |
+| Platform | Choose the file ending in | Install and open |
 |---|---|---|
-| Installer filename ends in | `-windows-x64.exe` | `-macos-arm64.pkg` |
-| First launch | Approve the administrator prompt for setup, then open WirePilot from the Start menu. | Install the app and VPN helper together, then open `/Applications/WirePilot.app`. |
-| Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | The full installer includes ProxyBridge 4.3.0 for TCP and UDP over IPv4. Approve its network extension and network configuration when prompted. |
-| OpenConnect | Uses a client certificate from the current user’s certificate store. | Uses a client certificate in Keychain. Always update the app and its matching helper together. |
+| **Windows x64** | `-windows-x64.exe` | Run setup, approve the administrator prompt and open **WirePilot** from Start. |
+| **macOS 13+ · Apple silicon** | `-macos-arm64.pkg` | Install the full package, then open **Applications → WirePilot**. [Follow the illustrated Mac guide](docs/install-macos.md) for the security prompts and network extension. |
 
-Since 0.7.5 the Mac installer adds the original signed `/Applications/ProxyBridge.app` only if that path is free. Quit a running copy before enabling per-app rules. WirePilot starts it when needed. See [existing installations](docs/releases.md#proxybridge-on-macos) if your copy is incompatible.
+> [!IMPORTANT]
+> **Neither installer has an OS publisher signature.** Windows may show an unknown publisher warning. The Mac app is ad hoc signed and has no Apple notarization. A matching checksum confirms the bytes match the release, but cannot establish who published it. The [signed update manifest](docs/releases.md#verify-a-manual-download) provides a separate verification method with a trusted key.
+>
+> Keep system protections enabled. Stop if verification fails or the OS reports malware. See [Microsoft SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/) and [Apple’s explanation of Mac warnings](https://support.apple.com/en-us/102445).
 
-### Connecting and stopping
+## Set up your first route
 
-**The first provider you add may connect immediately.** After a successful HTTPS check, WirePilot opens the local HTTP and SOCKS5 port. The dashboard shows its actual status. For explicit proxy use, enter the displayed address in your app and leave per-app proxy rules disabled.
+1. **Providers → Add provider.** Paste a link, open a configuration or QR code, or copy providers from [installed clients](docs/import.md). The first provider may connect immediately.
+2. **Overview → Connection order.** Select the primary provider and add backups in the order you want WirePilot to try them. All proxied apps share this connection.
+3. **Applications → Add application.** Choose **Through proxy** or **Direct**. The first enabled match wins. You can also [import rules from ProxyBridge 3, ProxyBridge 4 or Proxifier](docs/import.md#application-rules). Copies stay independent of the source app.
 
-Enabling the first **Through proxy** rule starts interception when the route is ready. Disabling the last one releases interception and leaves the explicit proxy available. On macOS, approve ProxyBridge before the first use. Editing active Mac rules or changing the VPN may require a temporary release. During that gap new connections can go directly. WirePilot asks for confirmation and tries to restore the rules afterwards.
+The interface starts in Russian on Russian-language systems and English everywhere else. Change it in **Settings → Language** or **Настройки → Язык интерфейса** without reconnecting.
 
-By default, WirePilot reconnects to an available provider on launch. Starting at login and connecting the work VPN at launch are separate preferences. Earlier choices to start offline, keep the port closed or withhold permission for interception are respected until you change them.
+### What can I connect?
 
-Pause providers to keep them out of the connection order across restarts. To stop the proxy and interception for the current session, use **Settings → End session**. This leaves your work VPN alone. To quit completely, open the WirePilot menu in the Windows system tray or macOS menu bar.
+- **Proxy providers.** VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard, AmneziaWG and compatible AmneziaVPN client exports. WireGuard-based providers run inside WirePilot without installing a system VPN. [Formats and limitations](docs/import.md)
+- **Apps with their own proxy settings.** Enter the address shown on Overview. HTTP CONNECT and SOCKS5 share a local port on `127.0.0.1`, starting at 2316. Per-app rules are optional for these clients.
+- **Work VPN.** Control Cisco Secure Client or connect separately with OpenConnect and a client certificate from the Windows certificate store or macOS Keychain. A work VPN can change system routes and DNS.
+
+### How automatic switching works
+
+WirePilot checks the active route over HTTPS about every two minutes. If it fails, WirePilot tries backups in order. Paused providers keep their places and are excluded from checks.
+
+**Settings → Return to higher-priority providers** is on by default. While using a backup, WirePilot tests up to three higher-priority providers per round without sending your applications’ traffic through them. A candidate needs three consecutive successful checks and a final HTTPS check before it takes over. A provider that fails again within 15 minutes must wait 15 minutes before testing resumes. Repeated failures extend the wait to 30 and then 60 minutes.
+
+The local port stays the same. Existing connections may drop during a switch. WirePilot requests a system notification after an automatic switch. Your OS controls banners and sounds. Turning off automatic return leaves failover and manual switching available.
+
+### Running and stopping
+
+- The first enabled proxy rule starts interception when the route is ready. Turning off the last one leaves the local proxy available. On Windows, interception requires administrator privileges and uses the included ProxyBridgeCore and WinDivert components.
+- On macOS, quit the standalone ProxyBridge interface before applying rules. WirePilot starts the verified ProxyBridge 4.3.0 app when needed. The installer preserves an [existing copy](docs/releases.md#proxybridge-on-macos). You can import rules before installing a compatible version.
+- By default WirePilot reconnects at launch. Starting at login and connecting the work VPN at startup are separate preferences. Earlier choices to start offline, close the port or withhold permission for interception are respected.
+- **Settings → End session** stops the proxy and interception, leaving the work VPN alone. Closing the window keeps WirePilot running. Quit from the Windows system tray or macOS menu bar to also stop the built-in OpenConnect tunnel.
 
 ### Updates
 
-In the desktop app, open **Settings → Updates** to check manually or change the two automatic update options. By default, WirePilot checks for a newer stable release at startup and every six hours, then downloads and verifies the installer in the background. The offline demo skips these checks.
+In **Settings → Updates**, choose whether to check for releases at startup and every six hours, and whether to download verified installers automatically. Both options start enabled. **Installation always requires confirmation** and stops the running session. Versions before 0.7.4 require one manual update.
 
-**Installation requires confirmation.** Save your work first. WirePilot exits and stops the local proxy, traffic interception, and its built-in OpenConnect VPN. Active connections may drop. Follow the prompts in the system installer.
+On a Mac, reopen WirePilot yourself after a manual install or an update from 0.8.0 or earlier. Later in-app updates try to reopen the verified app automatically. Keychain may ask for access after an update. [Keychain access and reopening](docs/releases.md#macos-keychain-and-reopening)
 
-On macOS, an in-app update tries to reopen the verified copy in Applications. If you started the installer manually or updated from 0.8.0 or earlier, reopen WirePilot yourself. Keychain can ask for your login password when a different build reads a saved profile. See [Keychain access and reopening](docs/releases.md#macos-keychain-and-reopening).
+## Routing limits
 
-### Routing limits
-
-WirePilot cannot guarantee that all direct traffic is blocked. IPv6, DNS, local networks, existing sockets, and process failures can all affect which route a connection takes. On Windows, WirePilot creates temporary firewall rules for TCP port 34010 and UDP port 34011. Connecting to a VPN can change system routes and DNS settings.
+**WirePilot cannot guarantee that all direct traffic is blocked.** New connections can go directly when rules pause during a VPN change or an edit on macOS. IPv6, DNS, local networks, existing sockets, and process failures can all affect which route a connection takes. On Windows, WirePilot creates temporary firewall rules for TCP port 34010 and UDP port 34011. Connecting to a VPN can change system routes and DNS settings.
 
 On macOS, choose **TCP and UDP**, **TCP** or **UDP** when editing an application rule. New rules cover both protocols. Existing TCP rules keep their original scope. UDP requires a provider that can relay datagrams. A successful HTTPS check only tests TCP.
 
@@ -55,17 +65,23 @@ On macOS, choose **TCP and UDP**, **TCP** or **UDP** when editing an application
 
 The connection log shows TCP connections and matching rules. Verify the actual network path independently.
 
-## Data and network requests
+<details>
+<summary><strong>Data, storage and network requests</strong></summary>
+
 
 - **Updates.** The [updater](desktop/src-tauri/src/updates.rs) requests the signed manifest and installer from `github.com` over HTTPS and follows redirects to the release asset host. It uses system routes without an explicit proxy and requires no GitHub account or token.
 - **Subscriptions.** When you confirm an uncached subscription or explicitly refresh a saved one, the [downloader](desktop/src-tauri/src/imports/download.rs) contacts the supplied URL over HTTPS using the operating system’s routes, without an explicit proxy. The request includes the WirePilot version. Latency checks may open a direct TCP connection to the provider’s server.
-- **Health checks.** On connection and roughly every two minutes while connected, WirePilot sends an [HTTPS HEAD request](desktop/src-tauri/src/health.rs) through the selected proxy to `www.gstatic.com/generate_204`. Some response errors trigger a second request to `www.microsoft.com`. Connection failures may trigger extra checks.
+- **Health checks.** On connection and roughly every two minutes while connected, WirePilot sends an [HTTPS HEAD request](desktop/src-tauri/src/health.rs) through the selected proxy to `www.gstatic.com/generate_204`. Some response errors trigger a second request to `www.microsoft.com`. Connection failures may trigger extra checks. Automatic return uses the same HTTPS checks on isolated candidate connections. WirePilot skips a background probe that would reuse the active WireGuard key pair.
 - **WireGuard and AmneziaWG.** These providers run inside the proxy without installing an OS tunnel. Names sent to the proxy use the profile’s DNS through that peer. If no resolver is configured, WirePilot uses Cloudflare inside the tunnel when allowed by the peer. See [routing and DNS limits](docs/import.md#wireguard-and-amnezia).
 - **Provider DNS.** In automatic mode, WirePilot first asks the system resolver for the provider server’s address. If an eligible hostname fails to resolve, WirePilot may retry through Cloudflare DNS over HTTPS (`1.1.1.1`) before connecting to the server. To disable this fallback, select the system resolver in the provider’s DNS settings. This setting does not control DNS lookups by other apps.
 - **Local storage.** Windows protects imported provider data with DPAPI. On macOS, the encryption keys are stored in Keychain. WirePilot stores interface settings and rules separately in WebView local storage. Copies of the app with the same identifier may share user data.
 - **Bug reports.** Configurations, connection logs, and screenshots can expose addresses, paths, and secrets. Use synthetic examples when reporting issues. See the [security policy](SECURITY.md).
 
+</details>
+
 ## Development
+
+[Build from source](desktop/BUILD.md) · [Verification and rollback](docs/releases.md) · [Contributing](CONTRIBUTING.md)
 
 ### Try the offline demo
 

@@ -87,7 +87,7 @@ try {
     )
     Set-Content -LiteralPath $manifest -Encoding ascii -Value $lines
     $setup = Join-Path $work 'WirePilot-Setup.exe'
-    & $compiler /V2 /WX /NOCONFIG "/DVERSION=$version" "/DKIT=$Kit" "/DPAYLOAD=$manifest" "/DOUTPUT=$setup" "$PSScriptRoot\WirePilot.nsi"
+    & $compiler /V2 /WX /NOCONFIG /INPUTCHARSET UTF8 "/DVERSION=$version" "/DKIT=$Kit" "/DPAYLOAD=$manifest" "/DOUTPUT=$setup" "$PSScriptRoot\WirePilot.nsi"
     if ($LASTEXITCODE -or !(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'NSIS packaging failed.' }
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($OutputFile))
     [IO.File]::Copy($setup, $OutputFile, $false)

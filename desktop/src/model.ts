@@ -1,29 +1,57 @@
+import { t, language } from './i18n.ts'
 export type Mode = 'demo' | 'monitor'
 export type Page = 'home' | 'providers' | 'apps' | 'cisco' | 'events' | 'settings'
 export const countries = {
-  nl: 'Нидерланды',
-  de: 'Германия',
-  fi: 'Финляндия',
-  us: 'США',
-  gb: 'Великобритания',
-  fr: 'Франция',
-  se: 'Швеция',
-  pl: 'Польша',
-  ch: 'Швейцария',
-  tr: 'Турция',
-  local: 'Локальный',
+  get nl() {
+    return t('Нидерланды')
+  },
+  get de() {
+    return t('Германия')
+  },
+  get fi() {
+    return t('Финляндия')
+  },
+  get us() {
+    return t('США')
+  },
+  get gb() {
+    return t('Великобритания')
+  },
+  get fr() {
+    return t('Франция')
+  },
+  get se() {
+    return t('Швеция')
+  },
+  get pl() {
+    return t('Польша')
+  },
+  get ch() {
+    return t('Швейцария')
+  },
+  get tr() {
+    return t('Турция')
+  },
+  get local() {
+    return t('Локальный')
+  },
 }
 export type Country = string
-const regions = new Intl.DisplayNames(['ru'], { type: 'region' })
-const plural = new Intl.PluralRules('ru')
+const regions = {
+  ru: new Intl.DisplayNames(['ru'], { type: 'region' }),
+  en: new Intl.DisplayNames(['en'], { type: 'region' }),
+}
+const plural = { ru: new Intl.PluralRules('ru'), en: new Intl.PluralRules('en') }
 export function serverCount(count: number) {
-  const form = plural.select(count)
-  return count + (form === 'one' ? ' сервер' : form === 'few' ? ' сервера' : ' серверов')
+  const form = plural[language].select(count)
+  return (
+    count + (form === 'one' ? ' ' + t('сервер') : form === 'few' ? ' ' + t('сервера') : ' ' + t('серверов'))
+  )
 }
 export function countryName(code: string) {
   if (Object.hasOwn(countries, code)) return countries[code as keyof typeof countries]
-  if (!/^[a-z]{2}$/.test(code)) return 'Другие'
-  return regions.of(code.toUpperCase()) ?? code.toUpperCase()
+  if (!/^[a-z]{2}$/.test(code)) return t('Другие')
+  return regions[language].of(code.toUpperCase()) ?? code.toUpperCase()
 }
 export interface ServerNode {
   index: number
@@ -35,10 +63,12 @@ export interface ServerNode {
 export const BASE_PORT = 2316
 // Raise only when existing plans need renewed approval before connecting.
 export const PROVIDER_REVIEW = 2
-export const AUTO_DNS_HINT =
-  'Если системный DNS не разрешит публичное имя VPN-сервера, WirePilot запросит его у Cloudflare по HTTPS.'
-export const MAC_UDP_HINT =
-  'Провайдер должен поддерживать UDP. WirePilot отбрасывает перехваченные UDP-пакеты для DNS, IPv6, локальных и рабочих сетей и адресов с отдельным маршрутом.'
+export const autoDnsHint = () =>
+  t('Если системный DNS не разрешит публичное имя VPN-сервера, WirePilot запросит его у Cloudflare по HTTPS.')
+export const macUdpHint = () =>
+  t(
+    'Провайдер должен поддерживать UDP. WirePilot отбрасывает перехваченные UDP-пакеты для DNS, IPv6, локальных и рабочих сетей и адресов с отдельным маршрутом.',
+  )
 export interface ProviderOptions {
   secureDns?: boolean
   systemDns?: boolean
@@ -46,7 +76,15 @@ export interface ProviderOptions {
 export const dnsMode = (p: ProviderOptions) => (p.secureDns ? 'https' : p.systemDns ? 'system' : 'auto')
 export type TargetKind = 'proxy' | 'direct'
 export type SourceKind = 'vless' | 'subscription' | 'config'
-export const kindLabels = { vless: 'VLESS', subscription: 'Подписка', config: 'Конфигурация' }
+export const kindLabels = {
+  vless: 'VLESS',
+  get subscription() {
+    return t('Подписка')
+  },
+  get config() {
+    return t('Конфигурация')
+  },
+}
 export interface Provider extends ProviderOptions {
   id: number
   paused?: boolean
@@ -71,7 +109,13 @@ export interface Application {
   parents?: string[]
 }
 export type Match = 'exact' | 'contains' | 'name'
-export const ruleProtocols = { both: 'TCP и UDP', tcp: 'TCP', udp: 'UDP' }
+export const ruleProtocols = {
+  get both() {
+    return t('TCP и UDP')
+  },
+  tcp: 'TCP',
+  udp: 'UDP',
+}
 export interface Rule {
   id: number
   path: string
@@ -91,6 +135,8 @@ export interface Config {
   providersReviewedVersion?: number
   // Default: proxy and rules only. True also dials the VPN, false starts offline.
   autoConnect?: boolean
+  // Older plans opt in to returning after sustained recovery.
+  autoReturn?: boolean
   port?: number
   auto: boolean
   rules: Rule[]
@@ -119,6 +165,7 @@ export interface Environment {
   core: boolean
   cisco: boolean
   native: boolean
+  language?: 'ru' | 'en'
   updates?: boolean
   live?: boolean
   admin?: boolean
@@ -137,12 +184,22 @@ export interface Entry {
 }
 
 export const titles: Record<Page, string> = {
-  home: 'Обзор',
-  providers: 'Провайдеры',
-  apps: 'Приложения',
+  get home() {
+    return t('Обзор')
+  },
+  get providers() {
+    return t('Провайдеры')
+  },
+  get apps() {
+    return t('Приложения')
+  },
   cisco: 'Cisco VPN',
-  events: 'Журнал',
-  settings: 'Настройки',
+  get events() {
+    return t('Журнал')
+  },
+  get settings() {
+    return t('Настройки')
+  },
 }
 export function application(path: string) {
   const name = path.split(path.startsWith('/') ? '/' : '\\').pop() || path
@@ -157,9 +214,9 @@ export function application(path: string) {
     msedge: 'Microsoft Edge',
     spotify: 'Spotify',
     slack: 'Slack',
-    explorer: 'Проводник',
-    notepad: 'Блокнот',
-    wt: 'Терминал',
+    explorer: t('Проводник'),
+    notepad: t('Блокнот'),
+    wt: t('Терминал'),
     brave: 'Brave',
     zoom: 'Zoom',
     webstorm: 'WebStorm',
@@ -212,8 +269,8 @@ export function initial(mode: Mode): Config {
     ? [
         {
           id: 1,
-          title: 'Демо 1',
-          source: 'Демо 1',
+          title: t('Демо 1'),
+          source: t('Демо 1'),
           country: 'nl',
           kind: 'subscription',
           servers: 50,
@@ -221,8 +278,8 @@ export function initial(mode: Mode): Config {
         },
         {
           id: 2,
-          title: 'Демо 2',
-          source: 'Сервер',
+          title: t('Демо 2'),
+          source: t('Сервер'),
           country: 'de',
           kind: 'vless',
           servers: 1,
@@ -242,6 +299,21 @@ export function initial(mode: Mode): Config {
   }
 }
 
+// Only translate the original demo rows. Never interpret a real provider
+// name or a user's custom label as a message key.
+export function localizeExamples(config: Config): Config {
+  const examples = initial('demo').providers
+  return {
+    ...config,
+    providers: config.providers.map((p) => {
+      const sample = examples.find((q) => q.id === p.id && q.kind === p.kind)
+      if (!sample || !/^(?:Демо|Demo) [12]$/.test(p.title) || !p.title.endsWith(String(p.id))) return p
+      if (p.id === 1 ? p.source !== p.title : !['Сервер', 'Server'].includes(p.source)) return p
+      return { ...p, title: sample.title, source: sample.source }
+    }),
+  }
+}
+
 export const configKey = (mode: Mode) => 'wirepilot.v3.' + mode
 export const legacyKeys = (mode: Mode) => ['wirepilot.v2.' + mode, 'wirepilot.v1.' + mode]
 export const nextId = (rows: { id: number }[]) => Math.max(0, ...rows.map((r) => r.id)) + 1
@@ -252,9 +324,9 @@ function alias(text: string) {
 }
 export function providerError(provider: Provider, providers: Provider[]) {
   if (!alias(provider.title) || !alias(provider.source))
-    return 'Проверь название. Допустимы буквы, цифры, пробелы, точки, скобки и дефисы.'
+    return t('Проверь название. Допустимы буквы, цифры, пробелы, точки, скобки и дефисы.')
   if (providers.some((p) => p.id !== provider.id && p.title.toLowerCase() === provider.title.toLowerCase()))
-    return 'Такое название уже есть. Выбери другое.'
+    return t('Такое название уже есть. Выбери другое.')
 }
 
 // Promote a reserve by swapping places. A new provider from the library
@@ -301,7 +373,7 @@ function macPathError(path: string) {
     parts.some((part) => !part || part === '.' || part === '..') ||
     new TextEncoder().encode(path).length > 1023
   )
-    return 'Укажи абсолютный путь к приложению .app или исполняемому файлу.'
+    return t('Укажи абсолютный путь к приложению .app или исполняемому файлу.')
   if (
     parts.some((part) =>
       /^(wirepilot|proxybridge|cisco secure client|cisco anyconnect secure mobility client)\.app$/i.test(
@@ -310,7 +382,7 @@ function macPathError(path: string) {
     ) ||
     /^(wp-manager|proxybridge|vpn|vpnagentd)$/i.test(parts.at(-1)!)
   )
-    return 'Для системных компонентов туннеля нельзя создать правило.'
+    return t('Для системных компонентов туннеля нельзя создать правило.')
 }
 export function pathError(path: string, rules: Rule[], id: number, mode: Mode, mac = false) {
   if (mac && mode === 'monitor') {
@@ -324,15 +396,15 @@ export function pathError(path: string, rules: Rule[], id: number, mode: Mode, m
       .some((x) => /[ .]$/.test(x)) ||
     path.length > 259
   )
-    return 'Укажи полный путь к файлу .exe на локальном диске.'
+    return t('Укажи полный путь к файлу .exe на локальном диске.')
   if (protectedApps.has(application(path).key))
-    return 'Для системных компонентов туннеля нельзя создать правило.'
+    return t('Для системных компонентов туннеля нельзя создать правило.')
   if (
     rules.some(
       (r) => r.id !== id && (r.match ?? 'exact') === 'exact' && r.path.toLowerCase() === path.toLowerCase(),
     )
   )
-    return 'Правило для этого файла уже есть.'
+    return t('Правило для этого файла уже есть.')
 }
 
 export function ruleError(r: Rule, rules: Rule[], mode: Mode, mac = false) {
@@ -342,12 +414,12 @@ export function ruleError(r: Rule, rules: Rule[], mode: Mode, mac = false) {
       ? typeof r.protocol !== 'string' || !Object.hasOwn(ruleProtocols, r.protocol)
       : r.protocol !== undefined && r.protocol !== 'tcp'
   )
-    return 'Неизвестный протокол.'
+    return t('Неизвестный протокол.')
   if (match === 'exact') return pathError(r.path, rules, r.id, mode, mac)
-  if (mac) return 'На macOS нужен точный путь к приложению или исполняемому файлу.'
+  if (mac) return t('На macOS нужен точный путь к приложению или исполняемому файлу.')
   if (match === 'name') {
     if (r.path.includes('\\') || pathError('C:\\' + r.path, [], r.id, mode))
-      return 'Укажи имя файла с расширением .exe без папки. Служебные EXE исключены.'
+      return t('Укажи имя файла с расширением .exe без папки. Служебные EXE исключены.')
   } else if (match === 'contains') {
     if (
       !/[\p{L}\d]/u.test(r.path) ||
@@ -356,15 +428,15 @@ export function ruleError(r: Rule, rules: Rule[], mode: Mode, mac = false) {
       r.path.trim() !== r.path ||
       /^\.?exe$/i.test(r.path)
     )
-      return 'Укажи часть имени или пути без масок * и ?.'
-  } else return 'Неизвестный способ сопоставления.'
+      return t('Укажи часть имени или пути без масок * и ?.')
+  } else return t('Неизвестный способ сопоставления.')
   if (
     rules.some(
       (other) =>
         other.id !== r.id && other.match === match && other.path.toLowerCase() === r.path.toLowerCase(),
     )
   )
-    return 'Такое правило уже есть.'
+    return t('Такое правило уже есть.')
 }
 
 // A single connection uses one protocol. Editors use "both" to find overlap with either.
@@ -421,9 +493,9 @@ export function relatedApps(path: string, apps: Application[]) {
     const key = a.path.toLowerCase()
     if (key === root || protectedApps.has(application(key).key)) return []
     const reason = family.has(key)
-      ? 'Дочерний процесс'
+      ? t('Дочерний процесс')
       : folder && key.startsWith(folder)
-        ? 'Папка приложения'
+        ? t('Папка приложения')
         : ''
     return reason ? [{ ...a, reason }] : []
   })
@@ -496,6 +568,7 @@ export function decodePlan(mode: Mode, text: string | null, mac = false) {
   const id = (v: number) => Number.isSafeInteger(v) && v > 0 && v < 0xffff_ffff
   if (
     typeof c.auto !== 'boolean' ||
+    (c.autoReturn !== undefined && typeof c.autoReturn !== 'boolean') ||
     (c.autoConnect !== undefined && (mode !== 'monitor' || typeof c.autoConnect !== 'boolean')) ||
     (c.proxyEnabled !== undefined && typeof c.proxyEnabled !== 'boolean') ||
     (c.interceptionEnabled !== undefined && typeof c.interceptionEnabled !== 'boolean') ||
@@ -557,7 +630,7 @@ export function decodePlan(mode: Mode, text: string | null, mac = false) {
     }
   }
   return {
-    plan: c,
+    plan: mode === 'demo' ? localizeExamples(c) : c,
     retiredSelector,
     ...(oldRules.length !== c.rules.length && { retiredVpnRules: true }),
   }

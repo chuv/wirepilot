@@ -1,3 +1,4 @@
+import { t, numbered, quote } from './i18n.ts'
 import { useState } from 'react'
 import { problem, type Pilot } from './usePilot'
 import {
@@ -38,9 +39,9 @@ interface Controls {
 
 export function location(item: Provider) {
   if (item.country !== 'local') return countryName(item.country)
-  if (item.servers) return 'Сервер ' + (item.selected + 1)
-  if (item.kind === 'subscription') return 'Только ссылка'
-  return 'Без страны'
+  if (item.servers) return t('Сервер') + ' ' + (item.selected + 1)
+  if (item.kind === 'subscription') return t('Только ссылка')
+  return t('Без страны')
 }
 
 export function ProviderPause({ p, item }: { p: Pilot; item: Provider }) {
@@ -50,7 +51,7 @@ export function ProviderPause({ p, item }: { p: Pilot; item: Provider }) {
   const target = p.queue.find((x) => x.id !== item.id)
   const end = p.bridge === 'fault' || !target
   const Icon = item.paused ? Play : Pause
-  const label = item.paused ? 'Возобновить' : 'Пауза'
+  const label = item.paused ? t('Возобновить') : t('Пауза')
   return (
     <>
       <button
@@ -60,8 +61,8 @@ export function ProviderPause({ p, item }: { p: Pilot; item: Provider }) {
         aria-pressed={!!item.paused}
         title={
           item.paused
-            ? 'Вернуть провайдера в автоматический выбор'
-            : 'Исключить провайдера из подключения и проверок до возобновления'
+            ? t('Вернуть провайдера в автоматический выбор')
+            : t('Исключить провайдера из подключения и проверок до возобновления')
         }
         disabled={!!p.busy || p.ciscoBusy}
         onClick={() => (active ? setConfirm(end ? 'stop' : 'switch') : void p.setPaused(item))}
@@ -71,18 +72,24 @@ export function ProviderPause({ p, item }: { p: Pilot; item: Provider }) {
       </button>
       {confirm && (
         <Question
-          title={'Приостановить «' + item.title + '»?'}
+          title={t('Приостановить') + ' ' + quote(item.title) + '?'}
           body={
             end
               ? p.hasInterception
-                ? 'WirePilot завершит сессию и сохранит паузу. Локальный прокси и перехват остановятся. Приложения смогут выходить напрямую. Состояние рабочего VPN не изменится.'
-                : 'WirePilot остановит локальный прокси и сохранит паузу. Текущие соединения через прокси закроются.'
-              : 'WirePilot переключится на «' +
+                ? t(
+                    'WirePilot завершит сессию и сохранит паузу. Локальный прокси и перехват остановятся. Приложения смогут выходить напрямую. Состояние рабочего VPN не изменится.',
+                  )
+                : t(
+                    'WirePilot остановит локальный прокси и сохранит паузу. Текущие соединения через прокси закроются.',
+                  )
+              : t('WirePilot переключится на «') +
                 target.title +
-                '». Текущие соединения могут прерваться. До возобновления серверы этого провайдера не будут использоваться или проверяться, в том числе при запуске.'
+                t(
+                  '». Текущие соединения могут прерваться. До возобновления серверы этого провайдера не будут использоваться или проверяться, в том числе при запуске.',
+                )
           }
           danger={end}
-          ok={end ? 'Завершить и приостановить' : 'Переключить и приостановить'}
+          ok={end ? t('Завершить и приостановить') : t('Переключить и приостановить')}
           close={() => setConfirm(undefined)}
           confirm={async () => {
             if (!active || p.busy || (confirm === 'stop') !== end) throw Error('settings_changed')
@@ -108,7 +115,7 @@ function FixedPort({ p, close }: { p: Pilot; close: () => void }) {
     }
   }
   return (
-    <Modal title="Порт локального прокси" close={() => !p.busy && close()}>
+    <Modal title={t('Порт локального прокси')} close={() => !p.busy && close()}>
       <form
         className="fixed-port"
         onSubmit={(e) => {
@@ -117,7 +124,7 @@ function FixedPort({ p, close }: { p: Pilot; close: () => void }) {
         }}
       >
         <label className="field">
-          Порт HTTP и SOCKS5
+          {t('Порт HTTP и SOCKS5')}
           <input
             data-focus
             inputMode="numeric"
@@ -133,8 +140,9 @@ function FixedPort({ p, close }: { p: Pilot; close: () => void }) {
           />
         </label>
         <p className="explain">
-          Адрес 127.0.0.1 останется прежним. Обнови порт в приложениях, где прокси указан вручную. Если при
-          запуске порт будет занят, WirePilot не выберет другой автоматически.
+          {t(
+            'Адрес 127.0.0.1 останется прежним. Обнови порт в приложениях, где прокси указан вручную. Если при запуске порт будет занят, WirePilot не выберет другой автоматически.',
+          )}
         </p>
         {error && (
           <p role="alert" className="warn">
@@ -143,10 +151,10 @@ function FixedPort({ p, close }: { p: Pilot; close: () => void }) {
         )}
         <footer>
           <button type="button" className="secondary" disabled={!!p.busy} onClick={close}>
-            Отмена
+            {t('Отмена')}
           </button>
           <button type="submit" className="primary" disabled={!value || !!p.busy}>
-            Сохранить
+            {t('Сохранить')}
           </button>
         </footer>
       </form>
@@ -166,80 +174,80 @@ function DesktopHero({ p }: HeroProps) {
   const locked = !!busy || p.ciscoBusy || bridge === 'fault'
   const addr = '127.0.0.1:' + port
   const proxyState = !p.proxyEnabled
-    ? 'Выключен'
+    ? t('Выключен')
     : p.allPaused
-      ? 'Провайдеры на паузе'
+      ? t('Провайдеры на паузе')
       : published
-        ? 'Порт открыт'
+        ? t('Порт открыт')
         : p.proxyProblem
-          ? 'Не запущен'
+          ? t('Не запущен')
           : busy
-            ? 'Подключение…'
+            ? t('Подключение…')
             : !current || p.needsSource
-              ? 'Ожидает провайдера'
-              : 'Порт закрыт'
+              ? t('Ожидает провайдера')
+              : t('Порт закрыт')
   const interceptState =
     bridge === 'fault'
       ? p.mac
-        ? 'Проверь ProxyBridge'
-        : 'Проверь защиту'
+        ? t('Проверь ProxyBridge')
+        : t('Проверь защиту')
       : bridge === 'active'
         ? p.mac
           ? 'ProxyBridge · ' + proxyProtocols(p.config.rules) + '/IPv4'
-          : 'Активен'
+          : t('Активен')
         : !p.config.rules.some((r) => r.enabled && r.target === 'proxy')
-          ? 'Нет активных правил'
+          ? t('Нет активных правил')
           : !p.interceptionEnabled
-            ? 'Ждёт разрешения'
+            ? t('Ждёт разрешения')
             : !p.canIntercept
-              ? 'Нужны права администратора'
+              ? t('Нужны права администратора')
               : p.conflict
-                ? 'Конфликт перехватчиков'
+                ? t('Конфликт перехватчиков')
                 : !current || p.needsSource
-                  ? 'Ожидает провайдера'
+                  ? t('Ожидает провайдера')
                   : busy
-                    ? 'Подключение…'
-                    : 'Не запущен'
+                    ? t('Подключение…')
+                    : t('Не запущен')
   function status() {
-    if (bridge === 'fault') return 'Маршрут не подтверждён'
-    if (busy === 'route') return 'Переключаю маршрут…'
-    if (busy === 'probe' && p.suspended) return 'Проверяю подключение…'
-    if (p.suspended) return 'Передача приостановлена'
-    if (busy === 'startup' || (busy && !online && !failed)) return 'Проверяю подключение…'
-    if (live && delay === undefined) return 'Маршрут не подтверждён'
-    if (failed) return 'Маршрут недоступен'
-    if (online) return backup ? 'Работает резерв' : 'Подключено'
-    return 'Нет подключения'
+    if (bridge === 'fault') return t('Маршрут не подтверждён')
+    if (busy === 'route') return t('Переключаю маршрут…')
+    if (busy === 'probe' && p.suspended) return t('Проверяю подключение…')
+    if (p.suspended) return t('Передача приостановлена')
+    if (busy === 'startup' || (busy && !online && !failed)) return t('Проверяю подключение…')
+    if (live && delay === undefined) return t('Маршрут не подтверждён')
+    if (failed) return t('Маршрут недоступен')
+    if (online) return backup ? t('Работает резерв') : t('Подключено')
+    return t('Нет подключения')
   }
   const reason = !env.core
     ? ''
     : p.allPaused
-      ? 'Все провайдеры в очереди на паузе. Возобнови один из них для подключения.'
+      ? t('Все провайдеры в очереди на паузе. Возобнови один из них для подключения.')
       : p.needsSource
-        ? 'У провайдера нет серверов. Выбери другого или обнови подписку.'
+        ? t('У провайдера нет серверов. Выбери другого или обнови подписку.')
         : !current
-          ? 'Добавь провайдера для подключения.'
+          ? t('Добавь провайдера для подключения.')
           : p.suspended
             ? [
                 p.routeProblem,
                 published && bridge === 'active'
-                  ? 'Порт прокси открыт, перехват активен.'
+                  ? t('Порт прокси открыт, перехват активен.')
                   : published
-                    ? 'Порт прокси открыт.'
+                    ? t('Порт прокси открыт.')
                     : bridge === 'active'
-                      ? 'Перехват активен.'
+                      ? t('Перехват активен.')
                       : '',
-                'Проверь HTTPS вручную или смени сервер.',
+                t('Проверь HTTPS вручную или смени сервер.'),
               ]
                 .filter(Boolean)
                 .join(' ')
             : failed
               ? (p.routeProblem ? p.routeProblem + ' ' : '') +
-                'Автопроверки приостановлены. Проверь маршрут вручную или смени сервер.'
+                t('Автопроверки приостановлены. Проверь маршрут вручную или смени сервер.')
               : ''
   return (
     <>
-      <section className={'hero live-hero' + (!online ? ' idle' : '')} aria-label="Подключение">
+      <section className={'hero live-hero' + (!online ? ' idle' : '')} aria-label={t('Подключение')}>
         <NetworkMap active={online} />
         <div className="hero-content">
           <div className="link-details">
@@ -248,14 +256,14 @@ function DesktopHero({ p }: HeroProps) {
               {status()}
             </div>
             <div className={'address' + (!port ? ' pending' : '') + (!published ? ' inactive' : '')}>
-              <span>{port ? addr : busy ? 'Проверяю порт…' : 'Укажи порт'}</span>
+              <span>{port ? addr : busy ? t('Проверяю порт…') : t('Укажи порт')}</span>
               {!!port && <CopyButton text={addr} p={p} />}
               <button
                 type="button"
                 className="icon-btn copy"
                 disabled={locked}
-                aria-label="Изменить порт"
-                title="Изменить порт"
+                aria-label={t('Изменить порт')}
+                title={t('Изменить порт')}
                 onClick={() => setEdit(true)}
               >
                 <Pencil size={15} />
@@ -274,18 +282,20 @@ function DesktopHero({ p }: HeroProps) {
                   <button
                     className="text-btn check-https"
                     disabled={locked || p.pausedLive}
-                    title="Время до начала ответа по HTTPS через провайдера. Проверяется раз в две минуты."
-                    aria-label="Проверить маршрут"
+                    title={t(
+                      'Время до начала ответа по HTTPS через провайдера. Проверяется раз в две минуты.',
+                    )}
+                    aria-label={t('Проверить маршрут')}
                     onClick={() => void p.probe()}
                   >
                     <Activity size={15} />
                     {busy === 'probe'
-                      ? 'Проверяю HTTPS…'
+                      ? t('Проверяю HTTPS…')
                       : p.suspended
-                        ? 'Повторить HTTPS'
+                        ? t('Повторить HTTPS')
                         : delay
-                          ? 'HTTPS · ' + delay + ' мс'
-                          : 'Проверить HTTPS'}
+                          ? 'HTTPS · ' + delay + (' ' + t('мс'))
+                          : t('Проверить HTTPS')}
                   </button>
                 </>
               )}
@@ -297,7 +307,7 @@ function DesktopHero({ p }: HeroProps) {
                 !p.needsSource &&
                 !locked && (
                   <button className="text-btn" onClick={() => void p.retryConnection()}>
-                    Подключить
+                    {t('Подключить')}
                   </button>
                 )}
               {live && first && first.id !== live.id && (
@@ -306,7 +316,7 @@ function DesktopHero({ p }: HeroProps) {
                   disabled={locked}
                   onClick={() => void p.changeRoute(p.config.route, true)}
                 >
-                  {first.id === p.config.route[0] ? 'Вернуть основной' : 'К первому доступному'}
+                  {first.id === p.config.route[0] ? t('Вернуть основной') : t('К первому доступному')}
                 </button>
               )}
             </div>
@@ -315,7 +325,7 @@ function DesktopHero({ p }: HeroProps) {
             )}
             {live && p.dnsFallback && (
               <small className="port-tip route-method">
-                Сбой системного DNS · повтор через Cloudflare по HTTPS
+                {t('Сбой системного DNS · повтор через Cloudflare по HTTPS')}
               </small>
             )}
           </div>
@@ -323,9 +333,9 @@ function DesktopHero({ p }: HeroProps) {
             <div>
               <Plug size={18} className={published ? 'on' : ''} />
               <div>
-                <b>Локальный прокси</b>
+                <b>{t('Локальный прокси')}</b>
                 <small className={p.proxyProblem ? 'warn' : ''}>
-                  {published ? 'HTTP и SOCKS5' : proxyState}
+                  {published ? t('HTTP и SOCKS5') : proxyState}
                 </small>
               </div>
             </div>
@@ -333,7 +343,7 @@ function DesktopHero({ p }: HeroProps) {
               <div>
                 <ShieldCheck size={18} className={bridge === 'active' ? 'on' : ''} />
                 <div>
-                  <b>Перехват приложений</b>
+                  <b>{t('Перехват приложений')}</b>
                   <small
                     className={
                       p.interceptionEnabled &&
@@ -354,11 +364,12 @@ function DesktopHero({ p }: HeroProps) {
       {!p.proxyEnabled && (
         <div className="notice">
           <span>
-            В прошлой версии ты отключил локальный порт. Для HTTP и SOCKS5 разреши открывать его при
-            подключении.
+            {t(
+              'В прошлой версии ты отключил локальный порт. Для HTTP и SOCKS5 разреши открывать его при подключении.',
+            )}
           </span>
           <button className="secondary" disabled={locked} onClick={() => void p.openPort()}>
-            Разрешить
+            {t('Разрешить')}
           </button>
         </div>
       )}
@@ -366,7 +377,7 @@ function DesktopHero({ p }: HeroProps) {
         <div className="notice warning proxy-error">
           <span>{p.proxyProblem}</span>
           <button className="secondary" disabled={locked} onClick={() => void p.openPort()}>
-            Повторить
+            {t('Повторить')}
           </button>
         </div>
       )}
@@ -382,13 +393,15 @@ export function Hero({ p }: HeroProps) {
   const backup = live && live.id !== p.config.route[0]
   const failed = !!live && delay === null
   function status() {
-    if (p.bridge === 'fault') return 'Маршрут не подтверждён'
-    if (failed) return 'Маршрут недоступен'
-    if (online) return backup ? 'Работает резерв' : 'Локальный прокси активен'
-    return mode === 'monitor' && !p.desktop ? 'Локальный прокси · только план' : 'Локальный прокси выключен'
+    if (p.bridge === 'fault') return t('Маршрут не подтверждён')
+    if (failed) return t('Маршрут недоступен')
+    if (online) return backup ? t('Работает резерв') : t('Локальный прокси активен')
+    return mode === 'monitor' && !p.desktop
+      ? t('Локальный прокси · только план')
+      : t('Локальный прокси выключен')
   }
   return (
-    <section className={'hero' + (!online ? ' idle' : '')} aria-label="Локальный прокси">
+    <section className={'hero' + (!online ? ' idle' : '')} aria-label={t('Локальный прокси')}>
       <NetworkMap active={online} />
       <div className="hero-content">
         <div className="hero-top">
@@ -396,7 +409,7 @@ export function Hero({ p }: HeroProps) {
           {status()}
         </div>
         <div className={'address' + (!port ? ' pending' : '')}>
-          <span>{port ? addr : p.candidate === null ? 'Проверяю порт…' : 'Порт не определён'}</span>
+          <span>{port ? addr : p.candidate === null ? t('Проверяю порт…') : t('Порт не определён')}</span>
           {!!port && <CopyButton text={addr} p={p} />}
         </div>
         <div className="hero-bottom">
@@ -413,7 +426,11 @@ export function Hero({ p }: HeroProps) {
           )}
         </div>
         {port > BASE_PORT && (
-          <small className="port-tip">Порт {BASE_PORT} занят. Выбран следующий свободный.</small>
+          <small className="port-tip">
+            {t('Порт') + ' '}
+            {BASE_PORT}
+            {' ' + t('занят. Выбран следующий свободный.')}
+          </small>
         )}
         {p.canRun && (
           <div className="power-controls">
@@ -422,13 +439,13 @@ export function Hero({ p }: HeroProps) {
               className={live ? 'secondary' : 'primary'}
               disabled={(!live && !current) || p.editingLocked || !!busy || p.ciscoBusy}
               onClick={() => void p.toggleProxy()}
-              title={p.editingLocked ? 'Сначала останови перехват' : 'Локальный прокси'}
+              title={p.editingLocked ? t('Сначала останови перехват') : t('Локальный прокси')}
             >
-              <Power size={16} /> {busy === 'proxy' ? 'Подожди…' : live ? 'Выключить' : 'Включить'}
+              <Power size={16} /> {busy === 'proxy' ? t('Подожди…') : live ? t('Выключить') : t('Включить')}
             </button>
             {mode === 'demo' && online && (
               <button className="text-btn" onClick={p.demoFailure}>
-                Имитировать сбой
+                {t('Имитировать сбой')}
               </button>
             )}
             {(backup || failed) && (
@@ -438,7 +455,7 @@ export function Hero({ p }: HeroProps) {
                 className="text-btn"
                 onClick={() => void p.changeRoute(p.config.route, true)}
               >
-                Вернуть основной
+                {t('Вернуть основной')}
               </button>
             )}
           </div>
@@ -461,9 +478,10 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
   return (
     <section className="panel priority">
       <div className="panel-title">
-        <h2>Порядок подключения</h2>
-        <button className="text-btn" aria-label="Все провайдеры" onClick={catalog}>
-          Провайдеры <ChevronRight size={15} />
+        <h2>{t('Порядок подключения')}</h2>
+        <button className="text-btn" aria-label={t('Все провайдеры')} onClick={catalog}>
+          {t('Провайдеры') + ' '}
+          <ChevronRight size={15} />
         </button>
       </div>
       {!queue.length && (
@@ -471,23 +489,23 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
           <ListOrdered size={26} />
           <p>
             {p.hasInterception
-              ? 'Один провайдер для прокси и всех выбранных приложений.'
-              : 'Добавь ссылку или выбери файл конфигурации.'}
+              ? t('Один провайдер для прокси и всех выбранных приложений.')
+              : t('Добавь ссылку или выбери файл конфигурации.')}
           </p>
           {providers.length > 0 ? (
             <button className="text-btn" onClick={catalog}>
-              Выбрать основного
+              {t('Выбрать основного')}
             </button>
           ) : (
             <button className="primary" onClick={add}>
               <Plus size={16} />
-              Добавить провайдера
+              {t('Добавить провайдера')}
             </button>
           )}
         </div>
       )}
       {queue.map((item, index) => {
-        const label = index ? 'Резерв ' + index : 'Основной'
+        const label = index ? t('Резерв') + ' ' + index : t('Основной')
         const inUse = p.online && p.live?.id === item.id
         return (
           <div
@@ -498,7 +516,7 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
             <div className="priority-name names">
               <small>
                 {label}
-                {item.paused && ' · Пауза'}
+                {item.paused && ' ' + t('· Пауза')}
                 {inUse && <i className="dot" />}
               </small>
               {!index ? (
@@ -506,7 +524,7 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
                   <b>{item.title}</b>
                   <ChevronDown size={16} />
                   <select
-                    aria-label="Основной провайдер"
+                    aria-label={t('Основной провайдер')}
                     value={item.id}
                     disabled={locked}
                     onChange={(e) => void p.changeRoute(promote(route, Number(e.target.value)))}
@@ -518,8 +536,8 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
                         disabled={p.desktop && (!hasNode(row) || row.paused)}
                       >
                         {row.title}
-                        {row.paused && ' · Пауза'}
-                        {p.desktop && !hasNode(row) ? ' · нет серверов' : ''}
+                        {row.paused && ' ' + t('· Пауза')}
+                        {p.desktop && !hasNode(row) ? ' ' + t('· нет серверов') : ''}
                       </option>
                     ))}
                   </select>
@@ -532,11 +550,11 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
               <button
                 className="node-selector"
                 disabled={locked}
-                aria-label={'Сервер · ' + item.title}
+                aria-label={t('Сервер ·') + ' ' + item.title}
                 onClick={() => nodes(item)}
               >
                 <span>{location(item)}</span>
-                {item.servers > 1 && <small>№ {item.selected + 1}</small>}
+                {item.servers > 1 && <small>{numbered(item.selected + 1)}</small>}
                 <ChevronDown size={15} />
               </button>
             ) : (
@@ -549,7 +567,7 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
                   <>
                     <button
                       disabled={locked || index === 1}
-                      aria-label={'Резерв выше · ' + item.title}
+                      aria-label={t('Резерв выше ·') + ' ' + item.title}
                       onClick={() => move(index, index - 1)}
                       className="icon-btn"
                     >
@@ -557,7 +575,7 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
                     </button>
                     <button
                       disabled={locked || index === queue.length - 1}
-                      aria-label={'Резерв ниже · ' + item.title}
+                      aria-label={t('Резерв ниже ·') + ' ' + item.title}
                       onClick={() => move(index, index + 1)}
                       className="icon-btn"
                     >
@@ -567,8 +585,8 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
                 )}
                 <button
                   disabled={locked}
-                  aria-label={'Убрать из резерва · ' + item.title}
-                  title="Убрать из резерва"
+                  aria-label={t('Убрать из резерва ·') + ' ' + item.title}
+                  title={t('Убрать из резерва')}
                   onClick={() => void p.changeRoute(route.filter((id) => id !== item.id))}
                   className="icon-btn"
                 >
@@ -583,23 +601,23 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
         <div className="queue-foot">
           <small>
             {p.allPaused
-              ? 'Все провайдеры на паузе'
+              ? t('Все провайдеры на паузе')
               : p.queue.length > 1
-                ? 'При сбое — по порядку сверху вниз.'
-                : 'Без резервного провайдера'}
+                ? t('При сбое — по порядку сверху вниз.')
+                : t('Без резервного провайдера')}
           </small>
           {!!more.length && (
             <div className="choice text-btn">
               <Plus size={14} />
-              Добавить резерв
+              {t('Добавить резерв')}
               <select
-                aria-label="Добавить резерв"
+                aria-label={t('Добавить резерв')}
                 disabled={locked}
                 value=""
                 onChange={(e) => void p.changeRoute([...route, Number(e.target.value)])}
               >
                 <option value="" disabled>
-                  Выбери провайдера
+                  {t('Выбери провайдера')}
                 </option>
                 {more.map((row) => (
                   <option key={row.id} value={row.id}>
@@ -612,7 +630,7 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
           {!more.length && (
             <button className="text-btn" disabled={locked || p.editingLocked} onClick={add}>
               <Plus size={14} />
-              Добавить провайдера
+              {t('Добавить провайдера')}
             </button>
           )}
         </div>

@@ -1,3 +1,4 @@
+import { type Message, t } from './i18n.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type {
@@ -41,11 +42,13 @@ import {
   sameEndpoint,
   sameBinding,
   ProbeWindow,
+  PriorityRecovery,
+  PROBE_INTERVAL,
   type Binding,
   type Reply,
 } from './routing'
 
-const messages: Record<string, string> = {
+const messages: Record<string, Message> = {
   mac_bridge_unavailable:
     'Для правил по приложениям нужен ProxyBridge 4.3.0 в папке «Программы». Проверь версию и перезапусти WirePilot.',
   mac_bridge_start:
@@ -237,8 +240,10 @@ function errorCode(error: unknown) {
 }
 export function problem(error: unknown) {
   const code = errorCode(error)
-  if (code.startsWith('candidate_')) return messages[code] + ' Сервер не изменён.'
-  return messages[code] ?? 'Не удалось выполнить действие. Проверь состояние компонентов.'
+  if (code.startsWith('candidate_')) return t(messages[code]) + (' ' + t('Сервер не изменён.'))
+  return messages[code]
+    ? t(messages[code])
+    : t('Не удалось выполнить действие. Проверь состояние компонентов.')
 }
 
 type Fault = { cause: string; detail?: string }
@@ -322,6 +327,8 @@ export function usePilot(mode: Mode, env: Environment) {
   const reviewPending =
     desktop && !!config.providers.length && config.providersReviewedVersion !== PROVIDER_REVIEW
   const proxyEnabled = config.proxyEnabled ?? true
+  const autoReturn = config.autoReturn !== false
+  const recovery = useRef(new PriorityRecovery())
   // The macOS CLI configures a third-party network extension. Require
   // explicit agreement before starting it for the first time.
   const interceptionEnabled = hasInterception && (config.interceptionEnabled ?? !mac)
@@ -354,7 +361,7 @@ export function usePilot(mode: Mode, env: Environment) {
   const [events, setEvents] = useState<Entry[]>(() => [
     {
       time: Date.now(),
-      message: mode === 'demo' ? 'Открыта демонстрационная сессия' : 'Интерфейс запущен',
+      message: mode === 'demo' ? t('Открыта демонстрационная сессия') : t('Интерфейс запущен'),
       error: false,
     },
   ])
@@ -364,6 +371,7 @@ export function usePilot(mode: Mode, env: Environment) {
   const [fault, setFault] = useState<Fault>()
   const commandFailure = useRef<string | undefined>(undefined)
   const recordFault = useCallback((error: unknown) => {
+    recovery.current.reset()
     const observed = errorCode(error)
     const command = commandFailure.current
     // Keep the initiating operation visible while status calls report only
@@ -472,6 +480,7 @@ export function usePilot(mode: Mode, env: Environment) {
   const checks = useRef(new ProbeWindow())
   const autoDns = useRef(false)
   const trackDelivery = useCallback((report: Reply) => {
+    if (report.suspended) recovery.current.reset()
     autoDns.current = report.auto_dns === true
     setSuspended(report.suspended === true)
     setDnsFallback(report.dns_fallback === true)
@@ -540,8 +549,23 @@ export function usePilot(mode: Mode, env: Environment) {
   }
   const commit = (next: Config, requireStorage = false) => {
     persist(next, requireStorage)
+    const previous = lastPlan.current
+    if (
+      previous.providers !== next.providers ||
+      previous.route !== next.route ||
+      previous.autoReturn !== next.autoReturn
+    )
+      recovery.current.reset()
     lastPlan.current = next
     setConfig(next)
+  }
+  function setAutoReturn(enabled: boolean) {
+    if (locked.current || lastPlan.current !== config) return
+    try {
+      commit({ ...config, autoReturn: enabled }, true)
+    } catch (e) {
+      notify(problem(e), true)
+    }
   }
   function setAutoConnect(enabled: true | undefined) {
     if (!desktop || locked.current) return
@@ -743,7 +767,9 @@ export function usePilot(mode: Mode, env: Environment) {
         } catch (e) {
           holdInterception.current = true
           const reason =
-            'Рабочий VPN не подключён. ' + problem(mac && errorCode(e) === 'oc_unavailable' ? 'oc_helper' : e)
+            t('Рабочий VPN не подключён.') +
+            ' ' +
+            problem(mac && errorCode(e) === 'oc_unavailable' ? 'oc_helper' : e)
           setStartupProblem(reason)
           notify(reason, true, false)
         }
@@ -781,7 +807,7 @@ export function usePilot(mode: Mode, env: Environment) {
   const actionError = useRef<unknown>(undefined)
   function commandProblem(error: unknown) {
     return mac && errorCode(error) === 'proxybridge_running'
-      ? 'Если ProxyBridge запущен отдельно, заверши его и повтори попытку. WirePilot запустит его сам.'
+      ? t('Если ProxyBridge запущен отдельно, заверши его и повтори попытку. WirePilot запустит его сам.')
       : problem(error)
   }
   async function perform(id: string, action: () => Promise<void>) {
@@ -803,7 +829,7 @@ export function usePilot(mode: Mode, env: Environment) {
       if (desktop && id === 'recover') recordFault(e)
       if (desktop && id === 'proxy') setProxyProblem(message)
       notify(
-        id === 'pause' && lastPlan.current === config ? 'Пауза не сохранена. ' + message : message,
+        id === 'pause' && lastPlan.current === config ? t('Пауза не сохранена.') + ' ' + message : message,
         true,
         !(desktop && id === 'route' && errorCode(e).startsWith('candidate_')),
       )
@@ -814,7 +840,12 @@ export function usePilot(mode: Mode, env: Environment) {
       setRevision(version.current)
     }
   }
-  async function verify(list: Provider[], active: Binding, plan?: Config, silent = false) {
+  async function verify(
+    list: Provider[],
+    active: Binding,
+    plan?: Config,
+    intent: 'normal' | 'silent' | 'return' = 'normal',
+  ) {
     let save = plan
     let acknowledged: Binding | undefined
     try {
@@ -841,13 +872,23 @@ export function usePilot(mode: Mode, env: Environment) {
         !!plan,
       )
       const { live: confirmed, ms } = result
+      // The final replace can reject a candidate that just went offline.
+      // In that case the active route is still healthy and untouched.
+      if (intent === 'return' && !acknowledged) return result
       setDelay(ms)
       const reason =
         ms === null ? [result.probeFailure, result.failure].filter(Boolean).map(problem).join(' ') : ''
       setRouteProblem(reason)
       const name = list.find((x) => x.id === confirmed.id)?.title
-      if (ms === null) notify(reason || 'Проверка не прошла. Резервных провайдеров больше нет.', true)
-      else if (!silent || confirmed.id !== active.id) notify(name + ' · HTTPS через прокси за ' + ms + ' мс')
+      if (ms === null) notify(reason || t('Проверка не прошла. Резервных провайдеров больше нет.'), true)
+      else if (intent !== 'silent' || confirmed.id !== active.id)
+        notify(name + (' ' + t('· HTTPS через прокси за') + ' ') + ms + (' ' + t('мс')))
+      if (desktop && !plan && ms !== null && confirmed.id !== active.id) {
+        const recovered = intent === 'return'
+        recovery.current.switched(active.id, confirmed.id, recovered)
+        // A denied or unavailable notification must never undo a confirmed switch.
+        void invoke('notify_route_change', { recovered }).catch(() => {})
+      }
       return result
     } catch (e) {
       const code = e instanceof Error ? e.message : e
@@ -856,7 +897,7 @@ export function usePilot(mode: Mode, env: Environment) {
           live: active,
           provider: list[0].title,
           selected: list[0].selected,
-          reason: messages[errorCode(e)],
+          reason: t(messages[errorCode(e)]),
         })
       } else if (desktop && code === 'replace_rolled_back') {
         // Rollback can change the worker PID and clears the native HTTPS
@@ -965,7 +1006,7 @@ export function usePilot(mode: Mode, env: Environment) {
       setDelay(undefined)
     }
     if (!online) {
-      const checked = await verify(fromActive(plan, active.id), active, undefined, true)
+      const checked = await verify(fromActive(plan, active.id), active, undefined, 'silent')
       if (checked.ms === null) return
       active = checked.live
     }
@@ -1039,11 +1080,11 @@ export function usePilot(mode: Mode, env: Environment) {
       if (live) {
         setLive(undefined)
         setDelay(undefined)
-        notify('Прокси выключен')
+        notify(t('Прокси выключен'))
       } else {
         setLive({ id: config.route[0], port: BASE_PORT })
         setDelay(undefined)
-        notify('Прокси включён в демо')
+        notify(t('Прокси включён в демо'))
       }
     })
   }
@@ -1054,6 +1095,7 @@ export function usePilot(mode: Mode, env: Environment) {
     if (!desktop || ciscoBusy || busy || cisco?.connected === undefined) return
     const changed = previousCisco.current !== undefined && previousCisco.current !== cisco.connected
     previousCisco.current = cisco.connected
+    if (changed) recovery.current.reset()
     if (changed && cisco.connected && holdInterception.current && bridge === 'off') {
       holdInterception.current = false
       setStartupProblem('')
@@ -1064,12 +1106,40 @@ export function usePilot(mode: Mode, env: Environment) {
     }
     if (changed && online && !suspended && autoDns.current) void probe(true)
   }, [desktop, cisco?.connected, ciscoBusy, busy, online, suspended, bridge])
-  function probe(silent = false) {
+  useEffect(() => {
+    const policy = recovery.current
+    return () => policy.reset()
+  }, [desktop, !!live, reviewPending, delay === null])
+  async function probe(silent = false, periodic = false) {
     if (!desktop || !live || ciscoBusy || bridge === 'fault' || pausedLive || reviewPending) return
-    return perform('probe', async () => {
-      const result = await verify(fromActive(config, live.id), live, undefined, silent)
+    const expected = version.current + 1
+    let healthy = false
+    const success = await perform('probe', async () => {
+      const result = await verify(fromActive(config, live.id), live, undefined, silent ? 'silent' : 'normal')
+      healthy = result.ms !== null && sameBinding(result.live, live)
       if (result.ms !== null && (!silent || delay === null)) await enable(config, result.live)
     })
+    if (success && healthy && periodic && autoReturn) {
+      // Isolated tests neither own the session lock nor delay user actions.
+      // Discard their observations if another operation took precedence.
+      const current = () =>
+        !locked.current &&
+        expected === version.current &&
+        lastPlan.current === config &&
+        sameBinding(lastLive.current, live)
+      const next = await recovery.current.next(
+        queue,
+        live,
+        (args) => invoke<{ method: string; ms: number }>('probe_candidate', args),
+        current,
+      )
+      if (next && current()) {
+        await perform('probe', async () => {
+          await verify([next], live, undefined, 'return')
+        })
+      }
+    }
+    return success
   }
   useEffect(() => {
     // Transport errors can also be server-specific. Only a separate, failed
@@ -1089,7 +1159,7 @@ export function usePilot(mode: Mode, env: Environment) {
       delay === null
     )
       return
-    const timer = setInterval(() => void probe(true), 120000)
+    const timer = setInterval(() => void probe(true, true), PROBE_INTERVAL)
     return () => clearInterval(timer)
   }, [desktop, live, config, busy, ciscoBusy, bridge, delay, pausedLive, reviewPending, suspended])
 
@@ -1118,12 +1188,14 @@ export function usePilot(mode: Mode, env: Environment) {
         setLive({ id, port: BASE_PORT })
         setDelay(undefined)
         if (resume) {
-          notify('В демо подключён новый резерв · ' + choices[choices.length - 1].title)
+          notify(t('В демо подключён новый резерв ·') + ' ' + choices[choices.length - 1].title)
           return
         }
       }
       notify(
-        switchNow || firstChanged ? 'Основной провайдер · ' + choices[0].title : 'Порядок резервов сохранён',
+        switchNow || firstChanged
+          ? t('Основной провайдер ·') + ' ' + choices[0].title
+          : t('Порядок резервов сохранён'),
       )
     })
   }
@@ -1132,10 +1204,10 @@ export function usePilot(mode: Mode, env: Environment) {
     const next = ordered(config)[config.route.indexOf(live.id) + 1]
     if (next) {
       setLive({ ...live, id: next.id })
-      notify('Сбой в демо. Выбран резерв · ' + next.title)
+      notify(t('Сбой в демо. Выбран резерв ·') + ' ' + next.title)
     } else {
       setDelay(null)
-      notify('В демо закончились резервы. Прямой выход не выбран.', true)
+      notify(t('В демо закончились резервы. Прямой выход не выбран.'), true)
     }
   }
   function ensureEditable() {
@@ -1192,7 +1264,7 @@ export function usePilot(mode: Mode, env: Environment) {
     if (!result && lastPlan.current !== plan) throw actionError.current ?? Error('session_busy')
     if (savedPlan.current !== plan) {
       notify(
-        'Сервер переключён только на эту сессию. Не удалось сохранить выбор для следующего запуска.',
+        t('Сервер переключён только на эту сессию. Не удалось сохранить выбор для следующего запуска.'),
         true,
       )
       return false
@@ -1202,7 +1274,7 @@ export function usePilot(mode: Mode, env: Environment) {
   function changeProvider(p: Provider) {
     const old = config.providers.find((r) => r.id === p.id)
     saveProviders(old ? config.providers.map((r) => (r.id === p.id ? p : r)) : [...config.providers, p])
-    notify(old ? 'Настройки провайдера сохранены' : 'Провайдер добавлен')
+    notify(old ? t('Настройки провайдера сохранены') : t('Провайдер добавлен'))
   }
   function selectNode(p: Provider, node: ServerNode) {
     ensureEditable()
@@ -1222,7 +1294,7 @@ export function usePilot(mode: Mode, env: Environment) {
       }
       commit(plan, true)
     } else saveProviders(providers)
-    notify('Сервер выбран · ' + p.title)
+    notify(t('Сервер выбран ·') + ' ' + p.title)
   }
   async function removeProvider(id: number) {
     const p = config.providers.find((r) => r.id === id)
@@ -1244,7 +1316,7 @@ export function usePilot(mode: Mode, env: Environment) {
       setLive(route.length ? { ...live, id: route[0] } : undefined)
       setDelay(undefined)
     }
-    notify('Провайдер удалён. Правила приложений сохранены.')
+    notify(t('Провайдер удалён. Правила приложений сохранены.'))
   }
   async function updateRules(next: Rule[], message: string, cmd?: object) {
     if (rulesLocked && (mac || !cmd || bridge === 'fault')) return false
@@ -1254,7 +1326,7 @@ export function usePilot(mode: Mode, env: Environment) {
       next.some((r) => r.target !== 'proxy' && r.target !== 'direct') ||
       new Set(next.map((r) => r.id)).size !== next.length
     ) {
-      notify('Не удалось сохранить набор правил. Проверь дубликаты и лимит в 64 правила.', true)
+      notify(t('Не удалось сохранить набор правил. Проверь дубликаты и лимит в 64 правила.'), true)
       return false
     }
     const plan = { ...config, rules: next }
@@ -1305,11 +1377,11 @@ export function usePilot(mode: Mode, env: Environment) {
   const toggleRule = (r: Rule) =>
     updateRules(
       config.rules.map((item) => (item.id === r.id ? { ...r, enabled: !r.enabled } : item)),
-      application(r.path).name + (r.enabled ? ' · Правило выключено' : ' · Правило включено'),
+      application(r.path).name + (r.enabled ? ' ' + t('· Правило выключено') : ' ' + t('· Правило включено')),
       { op: 'toggle', id: r.id, enabled: !r.enabled },
     )
   const move = (r: Rule, to: number) =>
-    updateRules(moveRule(config.rules, r.id, to), 'Приоритет изменён', {
+    updateRules(moveRule(config.rules, r.id, to), t('Приоритет изменён'), {
       op: 'move',
       id: r.id,
       position: to + 1,
@@ -1319,19 +1391,19 @@ export function usePilot(mode: Mode, env: Environment) {
       config.rules.some((i) => i.id === r.id)
         ? config.rules.map((i) => (i.id === r.id ? r : i))
         : [...config.rules, r],
-      'Правило сохранено',
+      t('Правило сохранено'),
     )
   const saveRules = (rows: Rule[], edited?: Rule) => {
     const current = edited ? config.rules.map((r) => (r.id === edited.id ? edited : r)) : config.rules
     return updateRules(
       [...current, ...rows],
-      rows.length > 1 || edited ? 'Правила сохранены' : 'Правило сохранено',
+      rows.length > 1 || edited ? t('Правила сохранены') : t('Правило сохранено'),
     )
   }
   const removeRule = (r: Rule) =>
     updateRules(
       config.rules.filter((i) => i.id !== r.id),
-      'Правило удалено',
+      t('Правило удалено'),
     )
   async function closeSession() {
     requireOk(await send({ op: 'quit' }))
@@ -1348,7 +1420,7 @@ export function usePilot(mode: Mode, env: Environment) {
     if (!desktop) return
     return perform('quit', async () => {
       await closeSession()
-      notify('Сессия завершена')
+      notify(t('Сессия завершена'))
     })
   }
   function recover() {
@@ -1365,15 +1437,15 @@ export function usePilot(mode: Mode, env: Environment) {
       setFault(undefined)
       setBridgeProblem('')
       if (report.suspended) {
-        notify('Перехват восстановлен. Передача через сервер остаётся на паузе.')
+        notify(t('Перехват восстановлен. Передача через сервер остаётся на паузе.'))
         return
       }
       setDelay(undefined)
       const checked = await checkRoute(send, [current], active).catch(() => undefined)
       setDelay(checked?.ms)
       setRouteProblem(checked?.ms === null && checked.failure ? problem(checked.failure) : '')
-      if (checked?.ms) notify('Перехват восстановлен. HTTPS через текущий сервер работает.')
-      else notify('Перехват восстановлен. Подключение по HTTPS не подтверждено.', true)
+      if (checked?.ms) notify(t('Перехват восстановлен. HTTPS через текущий сервер работает.'))
+      else notify(t('Перехват восстановлен. Подключение по HTTPS не подтверждено.'), true)
     })
   }
   function retryConnection() {
@@ -1388,7 +1460,7 @@ export function usePilot(mode: Mode, env: Environment) {
       const next = { ...config, providersReviewedVersion: PROVIDER_REVIEW }
       commit(next, true)
       if (willConnect) await connect(next)
-      else notify('Выбор провайдеров сохранён')
+      else notify(t('Выбор провайдеров сохранён'))
     })
   }
   function setPaused(item: Provider, end = false) {
@@ -1417,11 +1489,12 @@ export function usePilot(mode: Mode, env: Environment) {
       if (!paused && !live && config.route.includes(item.id) && !queue.length) {
         await connect(next)
       }
-      notify(item.title + (paused ? ' · Пауза сохранена' : ' · Пауза снята'))
+      notify(item.title + (paused ? ' ' + t('· Пауза сохранена') : ' ' + t('· Пауза снята')))
     })
   }
   async function vpnRequest(action: 'connect' | 'disconnect' | 'settings', request: () => Promise<Cisco>) {
     if (ciscoBusy || locked.current) throw Error('session_busy')
+    recovery.current.reset()
     locked.current = true
     polling.current++
     generation.current++
@@ -1452,7 +1525,9 @@ export function usePilot(mode: Mode, env: Environment) {
     )
     if (state.openconnect?.configured !== (change.kind !== 'forget')) throw Error('oc_storage')
     if (change.kind !== 'forget') chooseVpn('openconnect')
-    notify(change.kind === 'forget' ? 'Настройки OpenConnect удалены' : 'Настройки OpenConnect сохранены')
+    notify(
+      change.kind === 'forget' ? t('Настройки OpenConnect удалены') : t('Настройки OpenConnect сохранены'),
+    )
   }
   async function toggleVpn(client: VpnClient, enabled: boolean) {
     if (desktop && (bridge === 'fault' || (bridge === 'active' && !online))) throw Error('bridge_active')
@@ -1491,11 +1566,13 @@ export function usePilot(mode: Mode, env: Environment) {
           }
         }
       })
-      const label = open ? 'OpenConnect' : 'Cisco'
       holdInterception.current = false
       setStartupProblem('')
-      const message = 'Туннель ' + label + (enabled ? ' подключён' : ' отключён')
-      notify(restored ? message : message + '. Правила не применены. Возможен прямой выход.', !restored)
+      const message =
+        (open ? t('Туннель OpenConnect') : t('Туннель Cisco')) +
+        ' ' +
+        (enabled ? t('подключён') : t('отключён'))
+      notify(restored ? message : message + t('. Правила не применены. Возможен прямой выход.'), !restored)
     } catch (e) {
       notify(problem(mac && errorCode(e) === 'oc_unavailable' ? 'oc_helper' : e), true, false)
       throw e
@@ -1508,7 +1585,7 @@ export function usePilot(mode: Mode, env: Environment) {
     setLive({ id: defaults.route[0], port: BASE_PORT })
     setDelay(undefined)
     setCisco(demoCisco(true))
-    notify('Демо-данные восстановлены')
+    notify(t('Демо-данные восстановлены'))
   }
   const apps = useCallback(
     async () => (mode === 'demo' ? examples : invoke<Application[]>('processes')),
@@ -1526,6 +1603,8 @@ export function usePilot(mode: Mode, env: Environment) {
     canOpenConnect,
     oc,
     setAutoConnect,
+    autoReturn,
+    setAutoReturn,
     waitingForNetwork,
     skipAutoConnect: () => {
       skipStartup.current = true

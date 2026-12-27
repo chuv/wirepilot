@@ -22,9 +22,9 @@ Before installing manually, disconnect the built-in VPN and quit WirePilot from 
 
 Starting with 0.7.5, the full installer adds the original signed [ProxyBridge 4.3.0](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) to `/Applications` when `ProxyBridge.app` is absent. This works offline. Installation leaves any existing copy, other file or symbolic link at that path untouched. It also leaves `/usr/local/bin/proxybridge` alone. Updating or rolling back WirePilot leaves ProxyBridge installed.
 
-WirePilot checks the signature and the expected executable hash before offering per-app rules. If an incompatible copy is present, manage it separately and install the supported version before restarting WirePilot. Users of the 0.7.4 installer or the standalone app ZIP need to install ProxyBridge themselves for per-app interception.
+You can import and edit application rules with an older version installed. WirePilot checks the signature and the expected executable hash before enabling interception. If an incompatible copy is present, manage it separately and install the supported version before restarting WirePilot. Users of the 0.7.4 installer or the standalone app ZIP need to install ProxyBridge themselves for per-app interception.
 
-Quit the standalone ProxyBridge interface before using per-app rules. WirePilot starts the bundled app in command-line mode. On first use, approve the ProxyBridge extension and network configuration in macOS when prompted. Retry enabling the rules if approval took longer than the startup timeout. The explicit proxy and OpenConnect work without these approvals.
+Quit the standalone ProxyBridge interface before using per-app rules. WirePilot starts the bundled app in command-line mode. On first use, [approve the ProxyBridge extension and network configuration](install-macos.md#4-allow-routing-for-selected-apps) in macOS when prompted. Retry enabling the rules if approval took longer than the startup timeout. The explicit proxy and OpenConnect work without these approvals.
 
 ### Verify a manual download
 

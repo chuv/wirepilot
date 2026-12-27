@@ -1,3 +1,4 @@
+import { t, language, numbered } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Activity, Check, ChevronDown, Search, Square } from 'lucide-react'
@@ -9,37 +10,37 @@ import './providerDetails.css'
 
 // Fictional examples for the offline UI only. Actual catalogs come from the
 // encrypted record, never from the provider's name or a shared country list.
-const cities = [
-  ['nl', 'Амстердам'],
-  ['fi', 'Хельсинки'],
-  ['de', 'Франкфурт'],
-  ['gb', 'Лондон'],
-  ['fr', 'Париж'],
-  ['us', 'Нью-Йорк'],
-  ['se', 'Стокгольм'],
-  ['pl', 'Варшава'],
-  ['ch', 'Цюрих'],
-  ['tr', 'Стамбул'],
-  ['it', 'Милан'],
-  ['es', 'Мадрид'],
-  ['at', 'Вена'],
-  ['ca', 'Торонто'],
-  ['jp', 'Токио'],
-  ['is', 'Рейкьявик'],
-  ['cz', 'Прага'],
-  ['be', 'Брюссель'],
-  ['au', 'Сидней'],
-  ['dk', 'Копенгаген'],
-  ['pt', 'Лиссабон'],
-  ['no', 'Осло'],
-  ['ie', 'Дублин'],
-  ['sg', 'Сингапур'],
-  ['ee', 'Таллин'],
+const cities = () => [
+  ['nl', t('Амстердам')],
+  ['fi', t('Хельсинки')],
+  ['de', t('Франкфурт')],
+  ['gb', t('Лондон')],
+  ['fr', t('Париж')],
+  ['us', t('Нью-Йорк')],
+  ['se', t('Стокгольм')],
+  ['pl', t('Варшава')],
+  ['ch', t('Цюрих')],
+  ['tr', t('Стамбул')],
+  ['it', t('Милан')],
+  ['es', t('Мадрид')],
+  ['at', t('Вена')],
+  ['ca', t('Торонто')],
+  ['jp', t('Токио')],
+  ['is', t('Рейкьявик')],
+  ['cz', t('Прага')],
+  ['be', t('Брюссель')],
+  ['au', t('Сидней')],
+  ['dk', t('Копенгаген')],
+  ['pt', t('Лиссабон')],
+  ['no', t('Осло')],
+  ['ie', t('Дублин')],
+  ['sg', t('Сингапур')],
+  ['ee', t('Таллин')],
 ]
 export async function serverList(p: Provider, demo: boolean): Promise<ServerNode[]> {
   if (demo) {
     if (p.servers === 50)
-      return cities.flatMap(([country, city], i) =>
+      return cities().flatMap(([country, city], i) =>
         [0, 1].map((n) => ({
           index: i * 2 + n,
           country,
@@ -49,13 +50,13 @@ export async function serverList(p: Provider, demo: boolean): Promise<ServerNode
         })),
       )
     return p.servers
-      ? [{ index: 0, country: p.country === 'local' ? undefined : p.country, label: 'Сервер 1' }]
+      ? [{ index: 0, country: p.country === 'local' ? undefined : p.country, label: t('Сервер 1') }]
       : []
   }
   return p.sourceId && p.servers ? invoke('profile_nodes', { id: p.sourceId }) : []
 }
 function region(n: ServerNode) {
-  return n.country ? countryName(n.country) : 'Страна не указана'
+  return n.country ? countryName(n.country) : t('Страна не указана')
 }
 
 function protocol(n: ServerNode) {
@@ -68,13 +69,14 @@ interface Timing {
   ms: number
   method: 'tcp' | 'https'
 }
-const errors = {
-  timeout: ['Тайм-аут', 'Сервер не ответил вовремя.'],
-  dns: ['DNS', 'Не удалось получить публичный адрес сервера.'],
-  busy: ['Занято', 'Дождись завершения других проверок.'],
-  error: ['Ошибка', 'Не удалось проверить соединение с сервером.'],
-} as const
-type Readings = Record<number, Timing | keyof typeof errors>
+const errors = () =>
+  ({
+    timeout: [t('Тайм-аут'), t('Сервер не ответил вовремя.')],
+    dns: ['DNS', t('Не удалось получить публичный адрес сервера.')],
+    busy: [t('Занято'), t('Дождись завершения других проверок.')],
+    error: [t('Ошибка'), t('Не удалось проверить соединение с сервером.')],
+  }) as const
+type Readings = Record<number, Timing | keyof ReturnType<typeof errors>>
 // The four lanes span consecutive dialogs. Closing a dialog drops its queue;
 // a probe already in the native layer occupies its lane until it finishes.
 const lanes = Array.from({ length: 4 }, () => Promise.resolve())
@@ -144,8 +146,8 @@ function usePings(item: Provider, id?: string) {
 }
 
 function timing(sample?: Readings[number]) {
-  if (typeof sample === 'string') return errors[sample][0]
-  return sample ? sample.ms + ' мс' : 'Пинг'
+  if (typeof sample === 'string') return errors()[sample][0]
+  return sample ? sample.ms + (' ' + t('мс')) : t('Пинг')
 }
 
 export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provider; close: () => void }) {
@@ -162,7 +164,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
         if (!stale) setRows(list)
       })
       .catch(() => {
-        if (!stale) setError('Не удалось прочитать список. Повтори импорт провайдера.')
+        if (!stale) setError(t('Не удалось прочитать список. Повтори импорт провайдера.'))
       })
     return () => {
       stale = true
@@ -171,7 +173,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
   const counts = new Map<string, number>()
   for (const row of rows ?? [])
     counts.set(row.country ?? 'local', (counts.get(row.country ?? 'local') ?? 0) + 1)
-  const codes = [...counts.keys()].sort((a, b) => countryName(a).localeCompare(countryName(b), 'ru'))
+  const codes = [...counts.keys()].sort((a, b) => countryName(a).localeCompare(countryName(b), language))
   const filtered = rows?.filter(
     (n) =>
       (!country || (n.country ?? 'local') === country) &&
@@ -193,7 +195,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
   const active = rows?.find((n) => n.index === item.selected)
   return (
     <Modal
-      title={'Серверы · ' + item.title}
+      title={t('Серверы ·') + ' ' + item.title}
       close={() => {
         ping.cancel()
         close()
@@ -202,17 +204,17 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
       <div className="servers">
         {item.paused && (
           <p className="explain warn">
-            Провайдер на паузе. Выбор сервера сохранится. Подключение и пинг отключены.
+            {t('Провайдер на паузе. Выбор сервера сохранится. Подключение и пинг отключены.')}
           </p>
         )}
         {!item.paused && p.reviewPending && (
-          <p className="explain">Пинг станет доступен после подтверждения провайдеров на обзоре.</p>
+          <p className="explain">{t('Пинг станет доступен после подтверждения провайдеров на обзоре.')}</p>
         )}
         {active && (
           <div className="current-node">
             <Flag code={active.country ?? 'local'} />
             <div className="names">
-              <small>Выбранный сервер</small>
+              <small>{t('Выбранный сервер')}</small>
               <b>
                 {region(active)} · {active.label}
               </b>
@@ -226,18 +228,18 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
             <input
               data-focus
               type="search"
-              aria-label="Поиск серверов"
+              aria-label={t('Поиск серверов')}
               value={query}
-              placeholder="Страна, город, номер или протокол"
+              placeholder={t('Страна, город, номер или протокол')}
               onChange={(e) => search(e.target.value)}
             />
           </div>
           <div>
-            <select aria-label="Страна" value={country} onChange={(e) => select(e.target.value)}>
-              <option value="">Все страны</option>
+            <select aria-label={t('Страна')} value={country} onChange={(e) => select(e.target.value)}>
+              <option value="">{t('Все страны')}</option>
               {codes.map((code) => (
                 <option key={code} value={code}>
-                  {code === 'local' ? 'Без страны' : countryName(code)} ({counts.get(code)})
+                  {code === 'local' ? t('Без страны') : countryName(code)} ({counts.get(code)})
                 </option>
               ))}
             </select>
@@ -252,13 +254,21 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
         {rows && (
           <div className="node-tools">
             <small>
-              Показано {filtered?.length} из {rows.length} · стран {codes.filter((c) => c !== 'local').length}
+              {t('Показано') + ' '}
+              {filtered?.length}
+              {' ' + t('из') + ' '}
+              {rows.length}
+              {' ' + t('· стран') + ' '}
+              {codes.filter((c) => c !== 'local').length}
             </small>
             {pingId &&
               (ping.progress ? (
                 <button type="button" className="text-btn" onClick={ping.cancel}>
                   <Square size={13} />
-                  Остановить · {ping.progress.done} из {ping.progress.total}
+                  {t('Остановить ·') + ' '}
+                  {ping.progress.done}
+                  {' ' + t('из') + ' '}
+                  {ping.progress.total}
                 </button>
               ) : (
                 <button
@@ -268,7 +278,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
                   onClick={() => void ping.measure(filtered ?? [])}
                 >
                   <Activity size={15} />
-                  {filtered?.length === rows.length ? 'Проверить все' : 'Проверить найденные'}
+                  {filtered?.length === rows.length ? t('Проверить все') : t('Проверить найденные')}
                 </button>
               ))}
           </div>
@@ -276,7 +286,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
         <div
           className={'server-list' + (pingId ? ' measure-nodes' : '')}
           role="group"
-          aria-label="Серверы провайдера"
+          aria-label={t('Серверы провайдера')}
         >
           {filtered?.map((n) => {
             const sample = ping.results[n.index]
@@ -308,7 +318,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
                   </small>
                 </span>
                 {n.index === item.selected && <Check size={16} />}
-                <small>№ {n.index + 1}</small>
+                <small>{numbered(n.index + 1)}</small>
               </button>
             )
             if (!pingId) return choose
@@ -318,41 +328,44 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
                 <button
                   type="button"
                   className={'node-ping ' + (typeof sample === 'string' ? 'warn' : '')}
-                  aria-label={'Пинг · сервер ' + (n.index + 1)}
+                  aria-label={t('Пинг · сервер') + ' ' + (n.index + 1)}
                   disabled={!!ping.progress}
                   title={
                     typeof sample === 'string'
-                      ? errors[sample][1] + ' Нажми для повтора.'
+                      ? errors()[sample][1] + (' ' + t('Нажми для повтора.'))
                       : label
-                        ? 'Измерено через ' + label + '. Нажми для повтора.'
-                        : 'Проверить доступность сервера'
+                        ? t('Измерено через') + ' ' + label + t('. Нажми для повтора.')
+                        : t('Проверить доступность сервера')
                   }
                   onClick={() => void ping.measure([n])}
                 >
-                  {inFlight ? 'Проверка…' : timing(sample)}
+                  {inFlight ? t('Проверка…') : timing(sample)}
                   {!inFlight && label && <small>{label}</small>}
                 </button>
               </div>
             )
           })}
           {!error && !filtered?.length && (
-            <div className="empty">{!rows ? 'Читаю список серверов…' : 'Нет подходящих серверов'}</div>
+            <div className="empty">{!rows ? t('Читаю список серверов…') : t('Нет подходящих серверов')}</div>
           )}
         </div>
         {pingId && (
           <small>
-            TCP показывает время соединения с сервером, HTTPS — время запроса через него. Сравнивай результаты
-            с одинаковой меткой.
+            {t(
+              'TCP показывает время соединения с сервером, HTTPS — время запроса через него. Сравнивай результаты с одинаковой меткой.',
+            )}
           </small>
         )}
         <small>
           {p.mode === 'demo'
-            ? 'Список и подключения в демо вымышленные.'
+            ? t('Список и подключения в демо вымышленные.')
             : p.activeSource(item.id)
-              ? 'WirePilot проверит новый сервер перед переключением. Если проверка не пройдёт, останется прежний сервер.'
+              ? t(
+                  'WirePilot проверит новый сервер перед переключением. Если проверка не пройдёт, останется прежний сервер.',
+                )
               : p.desktop
-                ? 'WirePilot запомнит этот сервер для следующего подключения к провайдеру.'
-                : 'Выбор сохранится для этого провайдера. Подключение на этом компьютере отключено.'}
+                ? t('WirePilot запомнит этот сервер для следующего подключения к провайдеру.')
+                : t('Выбор сохранится для этого провайдера. Подключение на этом компьютере отключено.')}
         </small>
       </div>
     </Modal>

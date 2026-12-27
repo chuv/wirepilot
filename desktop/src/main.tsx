@@ -1,3 +1,14 @@
+import {
+  t,
+  numbered,
+  quote,
+  language,
+  setLanguage,
+  languageKey,
+  supportedLanguage,
+  russianLabel,
+  type Language,
+} from './i18n.ts'
 import { useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { version } from '../package.json'
@@ -38,11 +49,12 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import {
   application,
+  localizeExamples,
   titles,
   kindLabels,
   promote,
-  AUTO_DNS_HINT,
-  MAC_UDP_HINT,
+  autoDnsHint,
+  macUdpHint,
   serverCount,
   ruleProtocols,
 } from './model'
@@ -91,7 +103,7 @@ const navigation: [Page, LucideIcon][] = [
   ['events', BookOpenText],
 ]
 function pageTitle(p: Pilot, page: Page) {
-  return p.desktop && page === 'cisco' ? 'Рабочий VPN' : titles[page]
+  return p.desktop && page === 'cisco' ? t('Рабочий VPN') : titles[page]
 }
 function Side({ p, page, go, open, update }: View & { update: boolean }) {
   const nav = ([id, Icon]: [Page, LucideIcon]) => (
@@ -104,7 +116,7 @@ function Side({ p, page, go, open, update }: View & { update: boolean }) {
       <Icon size={19} />
       <span>{pageTitle(p, id)}</span>
       {id === 'cisco' && p.cisco?.connected && <i className="dot" />}
-      {id === 'settings' && update && <i className="dot" title="Доступно обновление" />}
+      {id === 'settings' && update && <i className="dot" title={t('Доступно обновление')} />}
     </button>
   )
   return (
@@ -113,13 +125,13 @@ function Side({ p, page, go, open, update }: View & { update: boolean }) {
         <Wordmark />
         WirePilot
       </div>
-      <nav aria-label="Разделы">{navigation.filter(([id]) => id !== 'cisco' || p.hasVpn).map(nav)}</nav>
+      <nav aria-label={t('Разделы')}>{navigation.filter(([id]) => id !== 'cisco' || p.hasVpn).map(nav)}</nav>
       <div className="side-bottom">
-        <nav aria-label="Параметры">
+        <nav aria-label={t('Параметры')}>
           {nav(['settings', Settings2])}
-          <button title="Справка" onClick={() => open({ kind: 'help' })}>
+          <button title={t('Справка')} onClick={() => open({ kind: 'help' })}>
             <CircleHelp size={19} />
-            <span>Справка</span>
+            <span>{t('Справка')}</span>
           </button>
         </nav>
       </div>
@@ -169,29 +181,29 @@ function Providers({ p, open, go }: View) {
         count={providers.length}
         action={
           <div className="tools provider-actions">
-            <Filter label="Поиск провайдеров" value={query} set={setQuery} />
+            <Filter label={t('Поиск провайдеров')} value={query} set={setQuery} />
             <button
               className="primary"
               disabled={locked || p.editingLocked}
               onClick={() => open({ kind: 'provider' })}
             >
               <Plus size={16} />
-              Добавить провайдера
+              {t('Добавить провайдера')}
             </button>
           </div>
         }
       >
-        Все провайдеры
+        {t('Все провайдеры')}
       </PanelTitle>
       {!filtered.length && (
         <Empty
           icon={Globe2}
           text={
             providers.length
-              ? 'Провайдеры не найдены'
+              ? t('Провайдеры не найдены')
               : p.mac
-                ? 'Добавь ссылку, открой файл или перенеси провайдеров из Hiddify и V2rayU.'
-                : 'Добавь ссылку или найди подписки Hiddify на компьютере.'
+                ? t('Добавь ссылку, открой файл или перенеси провайдеров из Hiddify и V2rayU.')
+                : t('Добавь ссылку или найди подписки Hiddify на компьютере.')
           }
         />
       )}
@@ -203,7 +215,7 @@ function Providers({ p, open, go }: View) {
               className="identity"
               disabled={locked || p.editingLocked}
               onClick={() => open({ kind: 'provider', item })}
-              title={'Настройки · ' + item.title}
+              title={t('Настройки ·') + ' ' + item.title}
             >
               <Flag code={item.country} />
               <span className="names">
@@ -215,7 +227,7 @@ function Providers({ p, open, go }: View) {
                       <i />
                     </>
                   )}
-                  {item.kind ? kindLabels[item.kind] : 'Вручную'}
+                  {item.kind ? kindLabels[item.kind] : t('Вручную')}
                   {!!item.servers && item.servers > 1 && (
                     <>
                       <i />
@@ -224,7 +236,9 @@ function Providers({ p, open, go }: View) {
                   )}
                 </small>
                 {p.desktop && (item.secureDns || item.systemDns) && (
-                  <small className="provider-mode">{item.secureDns ? 'DNS по HTTPS' : 'Системный DNS'}</small>
+                  <small className="provider-mode">
+                    {item.secureDns ? t('DNS по HTTPS') : t('Системный DNS')}
+                  </small>
                 )}
                 {p.desktop && item.sourceId && <SubscriptionInfo item={item} />}
               </span>
@@ -232,12 +246,12 @@ function Providers({ p, open, go }: View) {
             {item.servers ? (
               <button
                 className="node-selector"
-                aria-label={'Сервер · ' + item.title}
+                aria-label={t('Сервер ·') + ' ' + item.title}
                 disabled={locked}
                 onClick={() => open({ kind: 'servers', item })}
               >
                 <span>{location(item)}</span>
-                {item.servers > 1 && <small>№ {item.selected + 1}</small>}
+                {item.servers > 1 && <small>{numbered(item.selected + 1)}</small>}
                 <ChevronDown size={15} />
               </button>
             ) : (
@@ -245,23 +259,28 @@ function Providers({ p, open, go }: View) {
             )}
             <div className="provider-role">
               {item.paused ? (
-                <span className="warn">На паузе</span>
+                <span className="warn">{t('На паузе')}</span>
               ) : index === 0 ? (
                 <span className="role-main">
                   <Check size={14} />
-                  Основной
+                  {t('Основной')}
                 </span>
               ) : (
                 <>
-                  {index > 0 && <small>Резерв {index}</small>}
+                  {index > 0 && (
+                    <small>
+                      {t('Резерв') + ' '}
+                      {index}
+                    </small>
+                  )}
                   <button
                     type="button"
                     className="text-btn"
                     disabled={locked || (p.desktop && !hasNode(item))}
-                    aria-label={'Сделать основным · ' + item.title}
+                    aria-label={t('Сделать основным ·') + ' ' + item.title}
                     onClick={() => void p.changeRoute(promote(route, item.id))}
                   >
-                    Сделать основным
+                    {t('Сделать основным')}
                   </button>
                 </>
               )}
@@ -271,7 +290,7 @@ function Providers({ p, open, go }: View) {
               type="button"
               className="icon-btn"
               disabled={locked || p.editingLocked}
-              aria-label={'Редактировать ' + item.title}
+              aria-label={t('Редактировать') + ' ' + item.title}
               onClick={() => open({ kind: 'provider', item })}
             >
               <Ellipsis />
@@ -281,7 +300,8 @@ function Providers({ p, open, go }: View) {
       })}
       {!!providers.length && (
         <button className="text-btn more" onClick={() => go('home')}>
-          Настроить порядок подключения <ChevronRight size={15} />
+          {t('Настроить порядок подключения') + ' '}
+          <ChevronRight size={15} />
         </button>
       )}
     </section>
@@ -297,19 +317,19 @@ function VpnPanel({ p, go, open, page }: View) {
     ? oc?.running || (oc?.available && oc.configured && p.canOpenConnect)
     : state?.installed && p.canCisco
   const status = () => {
-    if (p.vpnAction === 'connect') return 'Подключение…'
-    if (p.vpnAction === 'disconnect') return 'Отключение…'
-    if (!state || state.ciscoError) return 'Статус неизвестен'
-    if (connected) return 'Подключено'
+    if (p.vpnAction === 'connect') return t('Подключение…')
+    if (p.vpnAction === 'disconnect') return t('Отключение…')
+    if (!state || state.ciscoError) return t('Статус неизвестен')
+    if (connected) return t('Подключено')
     if (selected) {
-      if (oc?.running) return 'Нет связи'
-      if (!oc?.available) return 'Клиент недоступен'
-      if (!oc.configured) return 'Нужна настройка'
-    } else if (!state.installed) return 'Клиент не найден'
-    return 'Отключено'
+      if (oc?.running) return t('Нет связи')
+      if (!oc?.available) return t('Клиент недоступен')
+      if (!oc.configured) return t('Нужна настройка')
+    } else if (!state.installed) return t('Клиент не найден')
+    return t('Отключено')
   }
   const home = page === 'home'
-  const statusText = p.mode === 'demo' ? 'Демо-данные' : 'Не проверялся'
+  const statusText = p.mode === 'demo' ? t('Демо-данные') : t('Не проверялся')
   return (
     <section className="panel corporate">
       <PanelTitle
@@ -317,7 +337,7 @@ function VpnPanel({ p, go, open, page }: View) {
           home ? (
             <button
               className="icon-btn"
-              aria-label={'Открыть ' + pageTitle(p, 'cisco')}
+              aria-label={t('Открыть') + ' ' + pageTitle(p, 'cisco')}
               onClick={() => go('cisco')}
             >
               <ArrowUpRight size={19} />
@@ -325,10 +345,10 @@ function VpnPanel({ p, go, open, page }: View) {
           ) : undefined
         }
       >
-        Корпоративная сеть
+        {t('Корпоративная сеть')}
       </PanelTitle>
       {!home && oc && state?.installed && (
-        <div className="tabs vpn-clients" role="group" aria-label="Клиент рабочего VPN">
+        <div className="tabs vpn-clients" role="group" aria-label={t('Клиент рабочего VPN')}>
           <button
             aria-pressed={selected}
             disabled={p.vpnActive || p.ciscoBusy}
@@ -358,12 +378,12 @@ function VpnPanel({ p, go, open, page }: View) {
         </div>
         {home && selected && !oc?.configured && !p.vpnActive ? (
           <button className="text-btn" onClick={() => go('cisco')}>
-            Настроить
+            {t('Настроить')}
           </button>
         ) : (
           <Switch
             value={p.vpnActive}
-            label={selected ? 'Туннель OpenConnect' : 'Туннель Cisco'}
+            label={selected ? t('Туннель OpenConnect') : t('Туннель Cisco')}
             disabled={
               !canManage ||
               p.ciscoBusy ||
@@ -383,49 +403,55 @@ function VpnPanel({ p, go, open, page }: View) {
         </small>
       )}
       {!home && oc && state?.installed && p.vpnActive && (
-        <small className="cisco-lock">Для смены клиента отключи текущий VPN.</small>
+        <small className="cisco-lock">{t('Для смены клиента отключи текущий VPN.')}</small>
       )}
       {p.bridge === 'active' && canManage && !p.online && (
-        <small className="cisco-lock">Для смены VPN проверь маршрут или заверши сессию в настройках.</small>
+        <small className="cisco-lock">
+          {t('Для смены VPN проверь маршрут или заверши сессию в настройках.')}
+        </small>
       )}
       {p.bridgeProblem && p.bridge === 'off' && !home && (
         <small className="cisco-lock warn" role="alert">
-          Правила не применены. Возможен прямой выход. {p.bridgeProblem}
+          {t('Правила не применены. Возможен прямой выход.') + ' '}
+          {p.bridgeProblem}
         </small>
       )}
       <div className="data-rows">
         <div>
           <Network />
-          Корпоративный DNS<b>{state?.dns ? 'Назначен' : '—'}</b>
+          {t('Корпоративный DNS')}
+          <b>{state?.dns ? t('Назначен') : '—'}</b>
         </div>
         <div>
           <Route />
-          Маршруты IPv4<b>{connected ? state?.routes : '—'}</b>
+          {t('Маршруты IPv4')}
+          <b>{connected ? state?.routes : '—'}</b>
         </div>
         {!home && (
           <div>
             <BadgeCheck />
-            Рабочий сайт<b>{connected ? statusText : '—'}</b>
+            {t('Рабочий сайт')}
+            <b>{connected ? statusText : '—'}</b>
           </div>
         )}
         {p.mode === 'demo' ? (
           <div>
             <Zap />
-            Автоподключение
+            {t('Автоподключение')}
             <Switch
               value={p.config.ciscoAuto}
-              label="Автоподключение Cisco в демо"
+              label={t('Автоподключение Cisco в демо')}
               toggle={() => {
                 p.commit({ ...p.config, ciscoAuto: !p.config.ciscoAuto })
-                p.notify('Настройка применится при следующем запуске демо')
+                p.notify(t('Настройка применится при следующем запуске демо'))
               }}
             />
           </div>
         ) : (
           <div>
             <ShieldCheck />
-            Управление
-            <b>{selected ? 'В WirePilot' : p.canCisco ? 'Через Cisco' : 'Только чтение'}</b>
+            {t('Управление')}
+            <b>{selected ? t('В WirePilot') : p.canCisco ? t('Через Cisco') : t('Только чтение')}</b>
           </div>
         )}
       </div>
@@ -473,33 +499,36 @@ function Rules(view: View) {
               onClick={() => open({ kind: 'rule' })}
             >
               <Plus size={16} />
-              Добавить приложение
+              {t('Добавить приложение')}
             </button>
           ) : (
             <div className="tools">
               <div className="filter-field">
                 <ListFilter size={15} />
                 <select
-                  aria-label="Фильтр по выходу"
+                  aria-label={t('Фильтр по выходу')}
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 >
-                  <option value="all">Все выходы</option>
-                  <option value="proxy">Через прокси</option>
-                  <option value="direct">Напрямую</option>
+                  <option value="all">{t('Все выходы')}</option>
+                  <option value="proxy">{t('Через прокси')}</option>
+                  <option value="direct">{t('Напрямую')}</option>
                 </select>
               </div>
-              <Filter label="Поиск приложений" value={query} set={setQuery} />
+              <Filter label={t('Поиск приложений')} value={query} set={setQuery} />
             </div>
           )
         }
       >
-        Приложения
+        {t('Приложения')}
       </PanelTitle>
       {!p.hasInterception && (
         <div className="notice">
           <Blocks size={17} />
-          <span>Правила можно импортировать и редактировать. {problem('mac_bridge_unavailable')}</span>
+          <span>
+            {t('Правила можно импортировать и редактировать.') + ' '}
+            {problem('mac_bridge_unavailable')}
+          </span>
         </div>
       )}
       {p.hasInterception &&
@@ -509,9 +538,9 @@ function Rules(view: View) {
         )}
       {filtered.length > 0 && (
         <div className="rule-grid columns">
-          <span>{home ? 'Приложение' : 'Приоритет'}</span>
-          <span>Выход</span>
-          <span>Правило</span>
+          <span>{home ? t('Приложение') : t('Приоритет')}</span>
+          <span>{t('Выход')}</span>
+          <span>{t('Правило')}</span>
           <span />
         </div>
       )}
@@ -534,7 +563,7 @@ function Rules(view: View) {
                   <div>
                     <button
                       disabled={!index || !!p.busy || p.bridge === 'fault' || (p.mac && p.rulesLocked)}
-                      aria-label={'Выше · ' + app.name}
+                      aria-label={t('Выше ·') + ' ' + app.name}
                       onClick={() => void p.move(r, index - 1)}
                     >
                       <ArrowUp size={13} />
@@ -546,7 +575,7 @@ function Rules(view: View) {
                         p.bridge === 'fault' ||
                         (p.mac && p.rulesLocked)
                       }
-                      aria-label={'Ниже · ' + app.name}
+                      aria-label={t('Ниже ·') + ' ' + app.name}
                       onClick={() => void p.move(r, index + 1)}
                     >
                       <ArrowDown size={13} />
@@ -566,9 +595,9 @@ function Rules(view: View) {
                   <small>
                     {r.protocol && ruleProtocols[r.protocol] + ' · '}
                     {r.match === 'contains'
-                      ? 'Подстрока пути'
+                      ? t('Подстрока пути')
                       : r.match === 'name'
-                        ? r.path + ' · любая папка'
+                        ? r.path + (' ' + t('· любая папка'))
                         : home && !p.config.paths
                           ? app.name
                           : r.path}
@@ -578,21 +607,25 @@ function Rules(view: View) {
             </div>
             <div className="route-choice">
               <Target
-                label={'Выход · ' + app.name}
+                label={t('Выход ·') + ' ' + app.name}
                 value={r.target}
                 compact
                 disabled={locked}
                 onChange={(v) => void p.saveRule({ ...r, target: v })}
               />
               {missing && (
-                <span className="warn" title="Нет активного маршрута" aria-label="Нет активного маршрута">
+                <span
+                  className="warn"
+                  title={t('Нет активного маршрута')}
+                  aria-label={t('Нет активного маршрута')}
+                >
                   <CircleAlert size={16} />
                 </span>
               )}
             </div>
             <div className="toggle-col">
               <Switch
-                label={'Правило · ' + app.name}
+                label={t('Правило ·') + ' ' + app.name}
                 value={r.enabled}
                 disabled={!!p.busy || p.bridge === 'fault' || (p.mac && p.rulesLocked)}
                 toggle={() => void p.toggleRule(r)}
@@ -601,7 +634,7 @@ function Rules(view: View) {
             <button
               className="icon-btn"
               disabled={locked}
-              aria-label={'Изменить правило · ' + app.name}
+              aria-label={t('Изменить правило ·') + ' ' + app.name}
               onClick={() => open({ kind: 'rule', item: r })}
             >
               <Ellipsis size={19} />
@@ -614,35 +647,36 @@ function Rules(view: View) {
           icon={Blocks}
           text={
             rules.length
-              ? 'Нет подходящих приложений'
+              ? t('Нет подходящих приложений')
               : p.mac
-                ? 'Правил ещё нет. Выбери приложение для прокси.'
-                : 'Правил ещё нет. Выбери EXE для прокси.'
+                ? t('Правил ещё нет. Выбери приложение для прокси.')
+                : t('Правил ещё нет. Выбери EXE для прокси.')
           }
         />
       )}
       {home && rules.length > 4 && (
         <button className="more text-btn" onClick={() => go('apps')}>
-          Все приложения <ChevronRight size={15} />
+          {t('Все приложения') + ' '}
+          <ChevronRight size={15} />
         </button>
       )}
     </section>
   )
 }
 
-function Settings({ p, open }: View) {
+function Settings({ p, open, onLanguage }: View & { onLanguage: (language: Language) => void }) {
   return (
     <section className="panel settings">
-      <PanelTitle>Общие</PanelTitle>
+      <PanelTitle>{t('Общие')}</PanelTitle>
       <div className="option">
         <span>
           WirePilot · {version}
           <small>
             {p.mac
-              ? 'После закрытия окна WirePilot остаётся в строке меню. Для выхода используй меню значка.'
+              ? t('После закрытия окна WirePilot остаётся в строке меню. Для выхода используй меню значка.')
               : p.env.native
-                ? 'Закрытие окна сворачивает WirePilot в трей. Для выхода используй меню значка.'
-                : 'Автономная версия для просмотра без сетевых подключений.'}
+                ? t('Закрытие окна сворачивает WirePilot в трей. Для выхода используй меню значка.')
+                : t('Автономная версия для просмотра без сетевых подключений.')}
           </small>
         </span>
         {p.desktop && p.live && !p.fault && (
@@ -651,20 +685,54 @@ function Settings({ p, open }: View) {
             disabled={!!p.busy || p.ciscoBusy}
             onClick={() => open({ kind: 'endSession' })}
           >
-            Завершить сессию
+            {t('Завершить сессию')}
           </button>
         )}
       </div>
+      <div className="option">
+        <label htmlFor="language">{t('Язык интерфейса')}</label>
+        <select
+          id="language"
+          value={language}
+          onChange={(event) => onLanguage(event.target.value === 'ru' ? 'ru' : 'en')}
+        >
+          <option value="en" lang="en">
+            English
+          </option>
+          <option value="ru" lang="ru">
+            {russianLabel}
+          </option>
+        </select>
+      </div>
+      {(p.desktop || p.mode === 'demo') && (
+        <div className="option">
+          <span>
+            {t('Возврат к приоритетному провайдеру')}
+            <small>
+              {t(
+                'На резерве WirePilot проверяет провайдеров выше в списке. После трёх успешных проверок подряд он переключается обратно. При частых сбоях пауза увеличивается.',
+              )}
+            </small>
+          </span>
+          <Switch
+            label={t('Возврат к приоритетному провайдеру')}
+            value={p.autoReturn}
+            disabled={!!p.busy || p.ciscoBusy}
+            toggle={() => p.setAutoReturn(!p.autoReturn)}
+          />
+        </div>
+      )}
       {p.desktop && <Startup p={p} />}
       {p.hasInterception && (
         <div className="option">
           <span>
-            Полные пути на обзоре<small>Показывать путь к программе под её названием.</small>
+            {t('Полные пути на обзоре')}
+            <small>{t('Показывать путь к программе под её названием.')}</small>
           </span>
           <Switch
             disabled={!!p.busy}
             value={p.config.paths}
-            label="Полные пути на обзоре"
+            label={t('Полные пути на обзоре')}
             toggle={() => p.commit({ ...p.config, paths: !p.config.paths })}
           />
         </div>
@@ -672,10 +740,11 @@ function Settings({ p, open }: View) {
       {p.mode === 'demo' && (
         <div className="option">
           <span>
-            Включать прокси при запуске демо<small>Только для примера в этом окне.</small>
+            {t('Включать прокси при запуске демо')}
+            <small>{t('Только для примера в этом окне.')}</small>
           </span>
           <Switch
-            label="Автоподключение прокси в демо"
+            label={t('Автоподключение прокси в демо')}
             value={p.config.auto}
             toggle={() => p.commit({ ...p.config, auto: !p.config.auto })}
           />
@@ -684,10 +753,11 @@ function Settings({ p, open }: View) {
       {p.mode === 'demo' && (
         <div className="option">
           <span>
-            Пример конфигурации<small>Вернуть исходных провайдеров и правила демо.</small>
+            {t('Пример конфигурации')}
+            <small>{t('Вернуть исходных провайдеров и правила демо.')}</small>
           </span>
           <button className="secondary" onClick={() => open({ kind: 'reset' })}>
-            Восстановить
+            {t('Восстановить')}
           </button>
         </div>
       )}
@@ -704,20 +774,20 @@ function Events({ p, open }: View) {
         action={
           <button className="text-btn" disabled={!p.events.length} onClick={() => open({ kind: 'events' })}>
             <Trash2 size={15} />
-            Очистить
+            {t('Очистить')}
           </button>
         }
       >
-        Текущая сессия
+        {t('Текущая сессия')}
       </PanelTitle>
       {p.events.map((e, i) => (
         <div className="log-row" key={i}>
           {e.error ? <CircleAlert className="warn" /> : <CircleCheck className="on" />}
           <span>{e.message}</span>
-          <time>{new Date(e.time).toLocaleTimeString('ru-RU')}</time>
+          <time>{new Date(e.time).toLocaleTimeString(language)}</time>
         </div>
       ))}
-      {!p.events.length && <Empty icon={Activity} text="Событий пока нет" />}
+      {!p.events.length && <Empty icon={Activity} text={t('Событий пока нет')} />}
     </section>
   )
 }
@@ -768,7 +838,7 @@ function Dialogs({
     case 'importRules':
       return (
         <Modal
-          title="Импорт правил"
+          title={t('Импорт правил')}
           close={() => {
             if (p.busy !== 'rules') close()
           }}
@@ -778,59 +848,83 @@ function Dialogs({
       )
     case 'help':
       return (
-        <Modal title="Как работает WirePilot" close={close}>
-          <Info icon={Server} title="Локальный прокси">
-            На обзоре выбери основного провайдера и добавь резервных по порядку. При сбое используется
-            следующий в списке. Вернуться к основному можно вручную. Порт HTTP и SOCKS5 выбирается
-            автоматически, начиная с 2316.
+        <Modal title={t('Как работает WirePilot')} close={close}>
+          <Info icon={Server} title={t('Локальный прокси')}>
+            {t(
+              'На обзоре выбери основного провайдера и добавь резервных по порядку. При сбое используется следующий в списке. По умолчанию WirePilot возвращается к провайдеру выше в списке после стабильных проверок. Порт HTTP и SOCKS5 выбирается автоматически, начиная с 2316.',
+            )}
             {p.desktop &&
               p.hasInterception &&
-              ' После проверки маршрута откроется локальный порт. Перехват работает, пока есть включённые правила «Через прокси». Чтобы остановить оба, поставь провайдеров на паузу или заверши сессию в настройках.'}
+              ' ' +
+                t(
+                  'После проверки маршрута откроется локальный порт. Перехват работает, пока есть включённые правила «Через прокси». Чтобы остановить оба, поставь провайдеров на паузу или заверши сессию в настройках.',
+                )}
           </Info>
           {p.desktop && (
-            <Info icon={Activity} title="Проверка соединения">
-              На обзоре показано время до начала ответа по HTTPS. При подключении и раз в две минуты WirePilot
-              запрашивает через провайдера www.gstatic.com/generate_204. Если соединение с сайтом установлено,
-              но запрос завершился ошибкой, WirePilot проверит www.microsoft.com. После нескольких новых
-              ошибок возможна внеочередная проверка. Если ни один сервер не ответил, повтори проверку вручную.
+            <Info icon={Activity} title={t('Проверка соединения')}>
+              {t(
+                'На обзоре показано время до начала ответа по HTTPS. При подключении и раз в две минуты WirePilot запрашивает через провайдера www.gstatic.com/generate_204. Если соединение с сайтом установлено, но запрос завершился ошибкой, WirePilot проверит www.microsoft.com. После нескольких новых ошибок возможна внеочередная проверка. Если ни один сервер не ответил, повтори проверку вручную.',
+              )}
             </Info>
           )}
-          <Info icon={Globe2} title="Провайдеры">
-            Вставь ссылку или выбери файл, в том числе QR-код в PNG. Поиск на компьютере читает Hiddify,
-            v2rayN и Clash Verge Rev{p.mac && ', а также V2rayU'}. Для переносной версии укажи папку клиента.
-            WirePilot сохраняет независимую копию. Подписку можно обновить у провайдера. У каждого провайдера
-            свой список серверов. Смена основного с резервным меняет их местами.
+          <Info icon={Globe2} title={t('Провайдеры')}>
+            {t(
+              'Вставь ссылку или выбери файл, в том числе QR-код в PNG. Поиск на компьютере читает Hiddify, v2rayN и Clash Verge Rev',
+            )}
+            {p.mac && t(', а также V2rayU')}
+            {t(
+              '. Для переносной версии укажи папку клиента. WirePilot сохраняет независимую копию. Подписку можно обновить у провайдера. У каждого провайдера свой список серверов. Смена основного с резервным меняет их местами.',
+            )}
             {p.desktop &&
-              ' Пауза исключает провайдера и все его серверы из подключений и проверок до возобновления. Место в очереди сохраняется.'}
+              ' ' +
+                t(
+                  'Пауза исключает провайдера и все его серверы из подключений и проверок до возобновления. Место в очереди сохраняется.',
+                )}
           </Info>
-          <Info icon={FileUp} title="Импорт правил">
-            В разделе «Приложения» можно скопировать правила из ProxyBridge 3 и 4 или Proxifier. Выбери
-            профиль и отметь нужные приложения. Изменения в исходном профиле не затронут WirePilot.
+          <Info icon={FileUp} title={t('Импорт правил')}>
+            {t(
+              'В разделе «Приложения» можно скопировать правила из ProxyBridge 3 и 4 или Proxifier. Выбери профиль и отметь нужные приложения. Изменения в исходном профиле не затронут WirePilot.',
+            )}
           </Info>
           {p.mac ? (
-            <Info icon={Blocks} title="Приложения">
+            <Info icon={Blocks} title={t('Приложения')}>
               {p.hasInterception
-                ? 'ProxyBridge 4.3.0 применяет первое подходящее правило для TCP или UDP по IPv4. Путь .app включает вложенные процессы. При сбое возможен прямой выход. ' +
-                  MAC_UDP_HINT
-                : 'Если ProxyBridge нет в папке «Программы», выбери пакет WirePilot с ProxyBridge. Установщик не заменяет существующую копию. Если версия несовместима, установи оригинальный ProxyBridge 4.3.0 вручную и перезапусти WirePilot.'}
+                ? t(
+                    'ProxyBridge 4.3.0 применяет первое подходящее правило для TCP или UDP по IPv4. Путь .app включает вложенные процессы. При сбое возможен прямой выход.',
+                  ) +
+                  ' ' +
+                  macUdpHint()
+                : t(
+                    'Если ProxyBridge нет в папке «Программы», выбери пакет WirePilot с ProxyBridge. Установщик не заменяет существующую копию. Если версия несовместима, установи оригинальный ProxyBridge 4.3.0 вручную и перезапусти WirePilot.',
+                  )}
             </Info>
           ) : (
-            <Info icon={Blocks} title="Правила">
-              Выбери программу или строку журнала и отметь нужные дочерние процессы. В плане доступны также
-              подстрока пути и имя EXE. Выигрывает первое включённое совпадение.
+            <Info icon={Blocks} title={t('Правила')}>
+              {t(
+                'Выбери программу или строку журнала и отметь нужные дочерние процессы. В плане доступны также подстрока пути и имя EXE. Выигрывает первое включённое совпадение.',
+              )}
               {p.desktop &&
-                ' Для перехвата нужны права администратора. WinDivert работает с TCP и UDP по IPv4, кроме DNS и локальных адресов. На время работы добавляются правила брандмауэра для TCP 34010 и UDP 34011.'}
+                ' ' +
+                  t(
+                    'Для перехвата нужны права администратора. WinDivert работает с TCP и UDP по IPv4, кроме DNS и локальных адресов. На время работы добавляются правила брандмауэра для TCP 34010 и UDP 34011.',
+                  )}
             </Info>
           )}
           <Info icon={ShieldCheck} title={pageTitle(p, 'cisco')}>
             {p.mac
               ? p.env.vpn
-                ? 'Настрой рабочий VPN в отдельном разделе. При выходе из WirePilot туннель OpenConnect отключится.'
-                : (p.env.cisco ? 'WirePilot управляет установленным Cisco Secure Client. ' : '') +
+                ? t(
+                    'Настрой рабочий VPN в отдельном разделе. При выходе из WirePilot туннель OpenConnect отключится.',
+                  )
+                : (p.env.cisco ? t('WirePilot управляет установленным Cisco Secure Client.') + ' ' : '') +
                   problem('oc_helper')
               : p.desktop
-                ? 'OpenConnect работает без установки Cisco. Пока Cisco ещё доступна, можно перенести настройки её последнего подключения. При смене VPN WirePilot временно приостановит правила и применит их заново.'
-                : 'Нужны Cisco Secure Client и его служба VPN. Окно клиента можно закрыть. Корпоративные маршруты выбирает Cisco.'}
+                ? t(
+                    'OpenConnect работает без установки Cisco. Пока Cisco ещё доступна, можно перенести настройки её последнего подключения. При смене VPN WirePilot временно приостановит правила и применит их заново.',
+                  )
+                : t(
+                    'Нужны Cisco Secure Client и его служба VPN. Окно клиента можно закрыть. Корпоративные маршруты выбирает Cisco.',
+                  )}
           </Info>
         </Modal>
       )
@@ -838,29 +932,34 @@ function Dialogs({
       const name = dialog.client === 'openconnect' ? 'OpenConnect' : 'Cisco VPN'
       return (
         <Question
-          title={dialog.enabled ? 'Подключить ' + name + '?' : 'Отключить ' + name + '?'}
+          title={dialog.enabled ? t('Подключить') + ' ' + name + '?' : t('Отключить') + ' ' + name + '?'}
           body={
             (p.bridge === 'active'
-              ? 'На время смены VPN правила приостановятся. Новые соединения смогут пойти напрямую. После переключения WirePilot снова применит правила. '
+              ? t(
+                  'На время смены VPN правила приостановятся. Новые соединения смогут пойти напрямую. После переключения WirePilot снова применит правила.',
+                ) + ' '
               : '') +
             (p.mode === 'demo'
-              ? 'Изменится только состояние в демо. Настоящее подключение Cisco останется прежним.'
+              ? t('Изменится только состояние в демо. Настоящее подключение Cisco останется прежним.')
               : !dialog.enabled
-                ? 'Рабочие ресурсы могут стать недоступны. Локальный прокси продолжит работу.'
+                ? t('Рабочие ресурсы могут стать недоступны. Локальный прокси продолжит работу.')
                 : dialog.client === 'openconnect'
-                  ? 'WirePilot запустит OpenConnect с сохранёнными настройками и сертификатом ' +
-                    (p.mac ? 'из Связки ключей' : 'Windows') +
-                    '. Изменятся рабочие маршруты и DNS. При выходе из WirePilot туннель закроется.'
-                  : 'WirePilot запросит последнее сохранённое подключение через Cisco Secure Client на этом компьютере.')
+                  ? t('WirePilot запустит OpenConnect с сохранёнными настройками и сертификатом') +
+                    ' ' +
+                    (p.mac ? t('из Связки ключей') : t('из хранилища Windows')) +
+                    t('. Изменятся рабочие маршруты и DNS. При выходе из WirePilot туннель закроется.')
+                  : t(
+                      'WirePilot запросит последнее сохранённое подключение через Cisco Secure Client на этом компьютере.',
+                    ))
           }
           ok={
             p.vpnAction
               ? dialog.enabled
-                ? 'Подключаю…'
-                : 'Отключаю…'
+                ? t('Подключаю…')
+                : t('Отключаю…')
               : dialog.enabled
-                ? 'Подключить'
-                : 'Отключить'
+                ? t('Подключить')
+                : t('Отключить')
           }
           danger={!dialog.enabled}
           confirm={() => p.toggleVpn(dialog.client, dialog.enabled)}
@@ -873,13 +972,15 @@ function Dialogs({
     case 'endSession':
       return (
         <Question
-          title="Завершить сессию?"
+          title={t('Завершить сессию?')}
           body={
             p.hasInterception
-              ? 'Локальный прокси и защита перехвата остановятся. Приложения смогут выходить напрямую. Состояние рабочего VPN не изменится.'
-              : 'Локальный прокси остановится. Соединения через него закроются.'
+              ? t(
+                  'Локальный прокси и защита перехвата остановятся. Приложения смогут выходить напрямую. Состояние рабочего VPN не изменится.',
+                )
+              : t('Локальный прокси остановится. Соединения через него закроются.')
           }
-          ok="Завершить"
+          ok={t('Завершить')}
           danger
           confirm={() => void p.endSession()}
           close={close}
@@ -888,12 +989,12 @@ function Dialogs({
     case 'release':
       return (
         <Question
-          title="Остановить перехват?"
+          title={t('Остановить перехват?')}
           body={
-            'Новым соединениям снова будет доступен прямой маршрут.' +
-            (p.desktop && !p.published ? '' : ' Локальный прокси продолжит работу.')
+            t('Новым соединениям снова будет доступен прямой маршрут.') +
+            (p.desktop && !p.published ? '' : ' ' + t('Локальный прокси продолжит работу.'))
           }
-          ok="Остановить"
+          ok={t('Остановить')}
           danger
           confirm={() => void p.apply('release')}
           close={close}
@@ -902,9 +1003,9 @@ function Dialogs({
     case 'reset':
       return (
         <Question
-          title="Сбросить демо?"
-          body="Твои изменения в провайдерах и правилах демо будут потеряны."
-          ok="Восстановить"
+          title={t('Сбросить демо?')}
+          body={t('Твои изменения в провайдерах и правилах демо будут потеряны.')}
+          ok={t('Восстановить')}
           danger
           confirm={p.reset}
           close={close}
@@ -913,9 +1014,9 @@ function Dialogs({
     case 'events':
       return (
         <Question
-          title="Очистить журнал?"
-          body="Записи текущей сессии будут удалены."
-          ok="Очистить"
+          title={t('Очистить журнал?')}
+          body={t('Записи текущей сессии будут удалены.')}
+          ok={t('Очистить')}
           danger
           confirm={p.clearEvents}
           close={close}
@@ -925,7 +1026,23 @@ function Dialogs({
 }
 
 function Shell({ env, mode }: { env: Environment; mode: Mode }) {
+  const [, refreshLanguage] = useState(language)
   const p = usePilot(mode, env)
+  function changeLanguage(next: Language) {
+    if (language === next) return
+    setLanguage(next)
+    refreshLanguage(next)
+    if (mode === 'demo') p.commit(localizeExamples(p.config))
+    try {
+      localStorage.setItem(languageKey, next)
+    } catch {
+      p.notify(t('Язык изменён только до закрытия приложения.'), true)
+    }
+    if (env.native)
+      void invoke('set_language', { language: next }).catch(() =>
+        p.notify(t('Не удалось изменить язык системного меню.'), true),
+      )
+  }
   const updates = useUpdates(env, mode)
   const [page, setPage] = useState<Page>('home')
   const [dialog, open] = useState<Dialog | null>(null)
@@ -951,7 +1068,7 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                   onClick={() => open({ kind: 'importRules' })}
                 >
                   <FileUp size={16} />
-                  Импорт правил
+                  {t('Импорт правил')}
                 </button>
                 <button
                   className="primary"
@@ -959,7 +1076,7 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                   onClick={() => open({ kind: 'rule' })}
                 >
                   <Plus size={16} />
-                  Добавить приложение
+                  {t('Добавить приложение')}
                 </button>
               </div>
             )}
@@ -969,14 +1086,14 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
           )}
           {!p.saved && (
             <div className="notice warning">
-              Не удалось прочитать или сохранить настройки. Проверь локальное хранилище.
+              {t('Не удалось прочитать или сохранить настройки. Проверь локальное хранилище.')}
             </div>
           )}
           {p.waitingForNetwork && (
             <div className="notice" role="status">
-              <span>Жду сеть для автоподключения…</span>
+              <span>{t('Жду сеть для автоподключения…')}</span>
               <button className="secondary" onClick={p.skipAutoConnect}>
-                Пропустить
+                {t('Пропустить')}
               </button>
             </div>
           )}
@@ -986,28 +1103,32 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                 {p.startupProblem}
                 {p.interceptionEnabled &&
                   p.bridge === 'off' &&
-                  ' После подключения VPN правила применятся автоматически. Чтобы продолжить без VPN, примени правила в «Приложениях».'}
+                  ' ' +
+                    t(
+                      'После подключения VPN правила применятся автоматически. Чтобы продолжить без VPN, примени правила в «Приложениях».',
+                    )}
               </span>
               <button className="secondary" onClick={p.dismissStartupProblem}>
-                Понятно
+                {t('Понятно')}
               </button>
             </div>
           )}
           {p.reviewPending && (
             <div className="notice session-fault review-providers">
               <div>
-                <strong>После обновления автоподключение приостановлено</strong>
+                <strong>{t('После обновления автоподключение приостановлено')}</strong>
                 <span>
-                  Проверь порядок и приостанови ненужных провайдеров перед подключением. После подтверждения
-                  WirePilot запомнит выбор и будет применять его при запуске.
+                  {t(
+                    'Проверь порядок и приостанови ненужных провайдеров перед подключением. После подтверждения WirePilot запомнит выбор и будет применять его при запуске.',
+                  )}
                 </span>
                 {p.config.providers.some((item) => !item.secureDns && !item.systemDns) && (
-                  <span>{AUTO_DNS_HINT}</span>
+                  <span>{autoDnsHint()}</span>
                 )}
               </div>
               {page !== 'home' ? (
                 <button className="secondary" onClick={() => go('home')}>
-                  Проверить порядок
+                  {t('Проверить порядок')}
                 </button>
               ) : (
                 <button
@@ -1015,7 +1136,7 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                   disabled={!!p.busy || p.ciscoBusy || !!p.live || p.bridge !== 'off'}
                   onClick={() => void p.confirmProviders()}
                 >
-                  {p.willConnect ? 'Подключиться' : 'Сохранить выбор'}
+                  {p.willConnect ? t('Подключиться') : t('Сохранить выбор')}
                 </button>
               )}
             </div>
@@ -1024,18 +1145,19 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
             <div className="notice session-fault switch-failure">
               <div role="alert">
                 <strong>
-                  Не удалось подключить «{p.rejected.provider}» · сервер № {p.rejected.selected + 1}
+                  {t('Не удалось подключить')} {quote(p.rejected.provider)} · {t('сервер')}{' '}
+                  {numbered(p.rejected.selected + 1)}
                 </strong>
                 <span>
                   {p.rejected.reason}{' '}
-                  {p.online ? 'Подключение осталось на' : 'Сохранены прежние настройки для'} «
-                  {p.current.title}» · сервер № {p.current.selected + 1}.
+                  {p.online ? t('Подключение осталось на') : t('Сохранены прежние настройки для')}{' '}
+                  {quote(p.current.title)} · {t('сервер')} {numbered(p.current.selected + 1)}.
                 </span>
               </div>
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Скрыть ошибку переключения"
+                aria-label={t('Скрыть ошибку переключения')}
                 onClick={p.dismissRejection}
               >
                 <X size={16} />
@@ -1057,7 +1179,7 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                 )}
                 {p.pausedLive && (
                   <strong>
-                    Сессия ещё использует провайдера на паузе. Заверши её или выбери другой сервер.
+                    {t('Сессия ещё использует провайдера на паузе. Заверши её или выбери другой сервер.')}
                   </strong>
                 )}
               </div>
@@ -1069,17 +1191,19 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                     go('events')
                   }}
                 >
-                  Показать диагностику
+                  {t('Показать диагностику')}
                 </button>
               )}
               {p.canRecover && (
                 <button
                   className="primary"
                   disabled={!!p.busy || p.ciscoBusy}
-                  title="Повторно запустить перехват для текущего сервера и проверить HTTPS без перехода на резерв"
+                  title={t(
+                    'Повторно запустить перехват для текущего сервера и проверить HTTPS без перехода на резерв',
+                  )}
                   onClick={() => void p.recover()}
                 >
-                  {p.busy === 'recover' ? 'Восстанавливаю…' : 'Восстановить перехват'}
+                  {p.busy === 'recover' ? t('Восстанавливаю…') : t('Восстановить перехват')}
                 </button>
               )}
               {p.routeFault && (
@@ -1088,11 +1212,11 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                   disabled={!!p.busy || p.ciscoBusy}
                   onClick={() => open({ kind: 'release' })}
                 >
-                  Остановить перехват
+                  {t('Остановить перехват')}
                 </button>
               )}
               <button className="secondary" disabled={!!p.busy} onClick={() => open({ kind: 'endSession' })}>
-                Завершить сессию
+                {t('Завершить сессию')}
               </button>
             </div>
           )}
@@ -1101,8 +1225,8 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
             <div className="notice">
               <LockKeyhole size={17} />
               <span>
-                Доступны только импорт и настройка правил. Подключения недоступны.
-                {p.editingLocked ? ' Для изменения состава правил сначала останови перехват.' : ''}
+                {t('Доступны только импорт и настройка правил. Подключения недоступны.')}
+                {p.editingLocked ? ' ' + t('Для изменения состава правил сначала останови перехват.') : ''}
               </span>
             </div>
           )}
@@ -1110,13 +1234,14 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
             <>
               {p.migrated && (
                 <div className="notice">
-                  Правила прошлой версии используют один прокси. Проверь основного провайдера и выбери
-                  резервы. Исключения «Напрямую» сохранены.
+                  {t(
+                    'Правила прошлой версии используют один прокси. Проверь основного провайдера и выбери резервы. Исключения «Напрямую» сохранены.',
+                  )}
                 </div>
               )}
               {p.retiredVpnRules && (
                 <div className="notice">
-                  Правила для openconnect.exe удалены из плана. Это служебный процесс рабочего VPN.
+                  {t('Правила для openconnect.exe удалены из плана. Это служебный процесс рабочего VPN.')}
                 </div>
               )}
               <Hero p={p} />
@@ -1131,12 +1256,13 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                   <VpnPanel {...view} />
                 ) : (
                   <section className="panel notes">
-                    <PanelTitle>Как подключить приложение</PanelTitle>
-                    <Info icon={Network} title="HTTP и SOCKS5">
-                      В настройках приложения выбери прокси и укажи адрес 127.0.0.1
-                      {p.port ? ' и порт ' + p.port : ' и порт с обзора'}. Системный прокси macOS не меняется.
+                    <PanelTitle>{t('Как подключить приложение')}</PanelTitle>
+                    <Info icon={Network} title={t('HTTP и SOCKS5')}>
+                      {t('В настройках приложения выбери прокси и укажи адрес 127.0.0.1')}
+                      {p.port ? ' ' + t('и порт') + ' ' + p.port : ' ' + t('и порт с обзора')}
+                      {t('. Системный прокси macOS не меняется.')}
                     </Info>
-                    <Info icon={ShieldCheck} title="Рабочий VPN">
+                    <Info icon={ShieldCheck} title={t('Рабочий VPN')}>
                       {problem('oc_helper')}
                     </Info>
                   </section>
@@ -1148,8 +1274,8 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                 <div className="notice">
                   <Blocks size={17} />
                   <span>
-                    {problem('mac_bridge_unavailable')} Пока можно указать прокси в настройках самого
-                    приложения.
+                    {problem('mac_bridge_unavailable')}
+                    {' ' + t('Пока можно указать прокси в настройках самого приложения.')}
                   </span>
                 </div>
               )}
@@ -1164,25 +1290,34 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
                 <VpnProfile p={p} oc={p.oc} />
               ) : (
                 <section className="panel notes">
-                  <PanelTitle>Подключение</PanelTitle>
-                  <Info icon={ShieldCheck} title="Что должно быть запущено">
+                  <PanelTitle>{t('Подключение')}</PanelTitle>
+                  <Info icon={ShieldCheck} title={t('Что должно быть запущено')}>
                     {p.mac
-                      ? 'Нужен Cisco Secure Client с модулем VPN. Если Cisco запросит подтверждение, открой её окно.'
-                      : 'Нужны Cisco Secure Client с модулем VPN и работающая служба. Пока клиент открыт в трее, управляй подключением в нём. Чтобы переключать VPN из WirePilot, выйди из клиента через трей.'}
+                      ? t(
+                          'Нужен Cisco Secure Client с модулем VPN. Если Cisco запросит подтверждение, открой её окно.',
+                        )
+                      : t(
+                          'Нужны Cisco Secure Client с модулем VPN и работающая служба. Пока клиент открыт в трее, управляй подключением в нём. Чтобы переключать VPN из WirePilot, выйди из клиента через трей.',
+                        )}
                   </Info>
-                  <Info icon={Monitor} title="Что делает WirePilot">
+                  <Info icon={Monitor} title={t('Что делает WirePilot')}>
                     {mode === 'demo'
-                      ? 'Статус туннеля и настройки подключения здесь демонстрационные.'
+                      ? t('Статус туннеля и настройки подключения здесь демонстрационные.')
                       : p.canCisco
-                        ? 'Доступно последнее сохранённое подключение Cisco Secure Client.'
-                        : 'В этой сборке WirePilot только читает состояние адаптера. Подключайся через Cisco.'}
+                        ? t('Доступно последнее сохранённое подключение Cisco Secure Client.')
+                        : t(
+                            'В этой сборке WirePilot только читает состояние адаптера. Подключайся через Cisco.',
+                          )}
                   </Info>
-                  <Info icon={LockKeyhole} title={p.mac ? 'Связка ключей macOS' : 'Сертификат Windows'}>
-                    Закрытый ключ остаётся в хранилище пользователя. В WirePilot его добавлять не нужно.
+                  <Info icon={LockKeyhole} title={p.mac ? t('Связка ключей macOS') : t('Сертификат Windows')}>
+                    {t(
+                      'Закрытый ключ остаётся в хранилище пользователя. В WirePilot его добавлять не нужно.',
+                    )}
                   </Info>
-                  <Info icon={Network} title="Рабочие ресурсы">
-                    Cisco выбирает маршрут по адресу назначения. Активный адаптер ещё не гарантирует доступ к
-                    рабочему сайту.
+                  <Info icon={Network} title={t('Рабочие ресурсы')}>
+                    {t(
+                      'Cisco выбирает маршрут по адресу назначения. Активный адаптер ещё не гарантирует доступ к рабочему сайту.',
+                    )}
                   </Info>
                 </section>
               )}
@@ -1204,7 +1339,7 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
               {updates && (
                 <Updates updates={updates} blocked={!!p.busy || p.ciscoBusy || p.waitingForNetwork} />
               )}
-              <Settings {...view} />
+              <Settings {...view} onLanguage={changeLanguage} />
             </>
           )}
         </div>
@@ -1213,16 +1348,16 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
         <div className={'toast' + (p.toast.error ? ' error' : '')} role="status">
           {p.toast.error ? <CircleAlert size={19} /> : <CircleCheck size={19} />}
           <span>{p.toast.message}</span>
-          <button aria-label="Скрыть сообщение" onClick={p.dismiss}>
+          <button aria-label={t('Скрыть сообщение')} onClick={p.dismiss}>
             <X size={15} />
           </button>
         </div>
       )}
       {p.confirmRestart && (
         <Question
-          title="Обновить правила ProxyBridge?"
-          body="На время перезапуска ProxyBridge новые соединения смогут пойти напрямую."
-          ok="Продолжить"
+          title={t('Обновить правила ProxyBridge?')}
+          body={t('На время перезапуска ProxyBridge новые соединения смогут пойти напрямую.')}
+          ok={t('Продолжить')}
           confirm={() => p.confirmRestart?.(true)}
           close={() => p.confirmRestart?.(false)}
         />
@@ -1243,6 +1378,16 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
 async function start() {
   const env: Environment = { native: isTauri(), cisco: false, core: false }
   if (env.native) Object.assign(env, await invoke('environment').catch(() => ({})))
+  const system = supportedLanguage(env.language ?? navigator.language)
+  let selected = system
+  try {
+    const saved = localStorage.getItem(languageKey)
+    if (saved === 'en' || saved === 'ru') selected = saved
+  } catch {
+    // The interface can still follow the OS when storage is unavailable.
+  }
+  setLanguage(selected)
+  if (env.native && selected !== system) await invoke('set_language', { language: selected }).catch(() => {})
   // Only the standalone browser preview uses synthetic providers. Native
   // initialization failures must never fall back to a simulated connection.
   createRoot(document.getElementById('root')!).render(

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
 const images = new Map([
-  ['docs/overview.png', 'f7f138102e37d0e159ff8387a7e114341dd808a12abf71ecc038950a2d3d7cfc'],
+  ['docs/overview.png', '5c14596ff1d85d312ddb97ad08f205fad9281bcc6c8fdf87cdc041ac07f9b112'],
   ['desktop/src-tauri/icons/icon.png', '32518f8529ad1ce992f049ab5642f43bf516033c828a27a9a76db70eb6ad914e'],
   ['desktop/src-tauri/icons/small.png', 'fcb92efa4ae70421347c78ea4c61e5adab79fc7433e1d3992b615c902dba0383'],
   ['desktop/src-tauri/icons/icon.ico', 'd42daebf5f873f09936459ae2a7ea4505496007c80c3cb64dd06162769d0818c'],
