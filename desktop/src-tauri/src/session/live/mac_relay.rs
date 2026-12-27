@@ -785,8 +785,8 @@ mod tests {
             "enabled":true, "target":"proxy"
         }]))
         .unwrap();
-        let token = "0123456789abcdef0123456789abcdef";
-        let permit = Permit::new(2222, token, &rules);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let permit = Permit::new(2222, &token, &rules);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
