@@ -16,12 +16,21 @@ before(async () => {
 })
 after(async () => await browser?.close())
 
-async function open(t, fake = false) {
+async function open(t, fake = false, appOrigin = false) {
   const page = await browser.newPage({ offline: true, viewport: { width: 1220, height: 850 } })
   page.setDefaultTimeout(2800)
   const errors = []
+  // Storage persistence for file: documents varies between browsers. Give
+  // WebView preference tests a stable origin, still entirely offline.
+  const entry = appOrigin ? 'https://wirepilot.test/index.html' : url
+  if (appOrigin) {
+    await page.route(entry, (route) =>
+      route.fulfill({ path: resolve('dist-preview/WirePilot.html'), contentType: 'text/html' }),
+    )
+  }
   page.on('pageerror', (err) => errors.push(err.message))
   page.on('request', (req) => {
+    if (req.url() === entry && req.isNavigationRequest() && req.frame() === page.mainFrame()) return
     if (/^https?:/.test(req.url())) errors.push('Unexpected request')
   })
   t.after(async () => {
@@ -45,7 +54,7 @@ async function open(t, fake = false) {
       }
     })
   // Cold Edge startup and the first script compilation are slower than a UI action.
-  await page.goto(url, { timeout: 15000 })
+  await page.goto(entry, { timeout: 15000 })
   const role = (role, name) => page.getByRole(role, { name, exact: true })
   const button = (n) => role('button', n)
   const toggle = (n) => role('switch', n)
@@ -57,7 +66,7 @@ async function open(t, fake = false) {
 // Production desktop IPC contracts exercised with deterministic replies.
 // Nothing opens a socket, changes the host firewall or reads a real profile.
 async function desktopWindow(t, options = {}) {
-  const ui = await open(t)
+  const ui = await open(t, false, !!options.updater)
   const { page } = ui
   await page.addInitScript((settings) => {
     const ids = ['a', 'b', 'c', 'd'].map((c) => c.repeat(8) + '-0000-4000-8000-000000000001')
@@ -539,6 +548,12 @@ test('update preferences persist and manual checks never bypass verification', a
   await toggle('Скачивать обновления в фоне').press('Space')
   await page.waitForFunction(() => localStorage.getItem('wirepilot.updates.download') === 'off')
   await page.reload()
+  assert.deepEqual(
+    await page.evaluate(() =>
+      ['check', 'download'].map((k) => localStorage.getItem('wirepilot.updates.' + k)),
+    ),
+    ['off', 'off'],
+  )
   await button('Настройки').click()
   assert.equal(await toggle('Проверять обновления автоматически').isChecked(), false)
   assert.equal(await toggle('Скачивать обновления в фоне').isChecked(), false)
