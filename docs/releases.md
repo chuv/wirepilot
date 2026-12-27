@@ -1,6 +1,6 @@
 # Releases and updates
 
-The stable channel uses [WirePilot on GitHub Releases](https://github.com/chuv/wirepilot/releases). Version 0.7.4 introduces the updater. Until the first stable release is published, there is no public update manifest to download. A build from an earlier version needs a manual installation to join the channel.
+Get the [latest stable release](https://github.com/chuv/wirepilot/releases/latest) from GitHub. Version 0.7.4 introduced the updater. If you have an earlier build, install a release manually once to join the stable channel.
 
 ## Install a release
 
@@ -39,6 +39,8 @@ In the desktop app, open **Settings → Updates**. Both automatic options defaul
 - **Installation** always requires confirmation. You can leave a downloaded update pending while you work. Save anything that depends on the network before confirming. WirePilot exits and stops the proxy, traffic interception, and the built-in OpenConnect session. Finish the update in the system installer.
 
 On Windows, setup tries to restart WirePilot after an in-app update. If it cannot, open WirePilot from the Start menu. On macOS, reopen the app in `/Applications` after installation. Check your version, startup settings, and connections.
+
+On macOS, Keychain may request permission more than once when the updated app reads a saved provider. Verify the app and the item in the prompt before granting access. You can check that the provider is still available by opening its server list.
 
 ### Network access and trust
 

@@ -25,13 +25,13 @@ Open `desktop/dist-preview/WirePilot.html` in a browser. Reorder the providers, 
 
 ## Install and run
 
-WirePilot 0.7.4 introduces installers and in-app updates. **The first stable release is pending.** Until it appears on [GitHub Releases](https://github.com/chuv/wirepilot/releases), try the offline demo or [build from source](desktop/BUILD.md).
+Download the installer for your platform from the [latest stable release](https://github.com/chuv/wirepilot/releases/latest) or [build from source](desktop/BUILD.md). If you run a version older than 0.7.4, install the new version manually once to get in-app updates.
 
-Once a release is available, choose the installer for your platform. Verify the download before running it. Neither installer has an OS publisher signature. The macOS app has an ad hoc signature and has not been notarized by Apple. Keep OS protections enabled. See the [release guide](docs/releases.md) for verification and rollback instructions.
+Verify the download before running it. Neither installer has an OS publisher signature. The macOS app has an ad hoc signature and has not been notarized by Apple. Keep OS protections enabled. See the [release guide](docs/releases.md) for verification and rollback instructions.
 
 | | Windows x64 | macOS 13+ on Apple silicon |
 |---|---|---|
-| Installer | `WirePilot-0.7.4-windows-x64.exe` | `WirePilot-0.7.4-macos-arm64.pkg` |
+| Installer filename ends in | `-windows-x64.exe` | `-macos-arm64.pkg` |
 | First launch | Approve the administrator prompt for setup, then open WirePilot from the Start menu. | Install the app and VPN helper together, then open `/Applications/WirePilot.app`. |
 | Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | For TCP interception over IPv4, install ProxyBridge 4.3.0 separately and approve its network extension. |
 | OpenConnect | Uses a client certificate from the current user’s certificate store. | Uses a client certificate in Keychain. Always update the app and its matching helper together. |
@@ -45,6 +45,8 @@ Starting WirePilot at login and connecting automatically are separate settings. 
 In the desktop app, open **Settings → Updates** to check manually or change the two automatic update options. By default, WirePilot checks for a newer stable release at startup and every six hours, then downloads and verifies the installer in the background. The offline demo skips these checks.
 
 **Installation requires confirmation.** Save your work first. WirePilot exits and stops the local proxy, traffic interception, and its built-in OpenConnect VPN. Active connections may drop. Follow the prompts in the system installer.
+
+On macOS, reopen WirePilot from Applications. Keychain may ask for your login password again when the updated app first reads a saved provider.
 
 ### Routing limits
 
