@@ -44,12 +44,13 @@ async function open(t, fake = false) {
         },
       }
     })
-  await page.goto(url)
+  // Cold Edge startup and the first script compilation are slower than a UI action.
+  await page.goto(url, { timeout: 15000 })
   const role = (role, name) => page.getByRole(role, { name, exact: true })
   const button = (n) => role('button', n)
   const toggle = (n) => role('switch', n)
   const dialog = page.getByRole('dialog')
-  await button('Обзор').waitFor({ state: 'attached' })
+  await button('Обзор').waitFor({ state: 'attached', timeout: 15000 })
   return { page, button, toggle, dialog }
 }
 
@@ -525,15 +526,22 @@ test('update preferences persist and manual checks never bypass verification', a
     fresh: true,
     updater: { enabled: true, offer: release, hold: 'check_update' },
   })
+  await page.waitForFunction(() => window.finishUpdate && window.updateTick)
   await button('Настройки').click()
   assert.equal(await button('Проверить').isDisabled(), true)
-  await toggle('Проверять обновления автоматически').click()
+  await toggle('Проверять обновления автоматически').press('Space')
+  await page.waitForFunction(
+    () => localStorage.getItem('wirepilot.updates.check') === 'off' && !window.updateTick,
+  )
   await page.evaluate(() => window.finishUpdate())
   await button('Скачать').waitFor()
   assert.deepEqual(await updateCalls(page), [checkUpdate])
-  await toggle('Скачивать обновления в фоне').click()
+  await toggle('Скачивать обновления в фоне').press('Space')
+  await page.waitForFunction(() => localStorage.getItem('wirepilot.updates.download') === 'off')
   await page.reload()
   await button('Настройки').click()
+  assert.equal(await toggle('Проверять обновления автоматически').isChecked(), false)
+  assert.equal(await toggle('Скачивать обновления в фоне').isChecked(), false)
   assert.equal(await page.evaluate(() => typeof window.updateTick), 'undefined')
   assert.deepEqual(await updateCalls(page), [])
   await page.evaluate(() => {
