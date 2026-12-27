@@ -2,6 +2,7 @@ use std::io;
 use std::mem::{align_of, offset_of, size_of, size_of_val};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{from_ref, null};
+use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -42,9 +43,35 @@ pub fn work_vpn_digest(routes: &std::collections::BTreeSet<(std::net::Ipv4Addr, 
     format!("{:x}", digest.finalize())
 }
 
-/// Call once in the supervisor before spawning anything. Joining the job here
-/// makes child membership atomic with creation, even if the supervisor crashes.
+// Process-local and non-inheritable. Windows closes the handle when its
+// owner exits (including a crash). Serialize first assignment with setup
+// launch so a concurrently starting proxy cannot capture the installer.
+static CHILD_JOB: Mutex<Option<OwnedHandle>> = Mutex::new(None);
+
+fn set_limits(job: &OwnedHandle, extra: u32) -> io::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | extra;
+    // SAFETY: the live job and the supplied structure match the information class.
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            from_ref(&limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Join before spawning workers so membership is atomic with creation.
 pub fn contain_children() -> io::Result<()> {
+    let mut slot = CHILD_JOB.lock().map_err(|_| io::ErrorKind::Other)?;
+    if slot.is_some() {
+        return Ok(());
+    }
     // SAFETY: null attributes and name create a private, non-inheritable handle.
     let raw = unsafe { CreateJobObjectW(null(), null()) };
     if raw.is_null() {
@@ -52,27 +79,65 @@ pub fn contain_children() -> io::Result<()> {
     }
     // SAFETY: the successful call returned a new handle owned by this process.
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: both calls borrow the live job. The information class, structure
-    // and size agree. GetCurrentProcess returns a borrowed pseudo-handle.
-    unsafe {
-        if SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            from_ref(&limits).cast(),
-            size_of_val(&limits) as u32,
-        ) == 0
-            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
-        {
-            // An enclosing job may disallow nesting. Never spawn uncontained.
-            return Err(io::Error::last_os_error());
-        }
+    set_limits(&job, 0)?;
+    // SAFETY: the job is live and GetCurrentProcess returns a borrowed pseudo-handle.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    *slot = Some(job);
+    Ok(())
+}
 
-    // Closing this handle would also kill the supervisor. Leave its one handle
-    // to Windows, which closes it at process exit, including forced termination.
-    std::mem::forget(job);
+#[cfg(feature = "desktop")]
+fn spawn_setup(
+    job: Option<&OwnedHandle>,
+    mut setup: std::process::Command,
+) -> io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::{
+        JobObjects::{IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK},
+        Threading::CREATE_BREAKAWAY_FROM_JOB,
+    };
+
+    let Some(job) = job else {
+        return setup.spawn();
+    };
+    // Setup must survive the desktop's exit. Keep kill-on-close in force
+    // and allow only an explicit breakaway during this one CreateProcess.
+    setup.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
+    set_limits(job, JOB_OBJECT_LIMIT_BREAKAWAY_OK)?;
+    let spawned = setup.spawn();
+    let reset = set_limits(job, 0);
+    let mut child = spawned?;
+    let mut member = 0;
+    // SAFETY: both handles remain open and member points to a writable BOOL.
+    let checked =
+        unsafe { IsProcessInJob(child.as_raw_handle(), job.as_raw_handle(), &mut member) };
+    if checked == 0 || member != 0 || reset.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::ErrorKind::Other.into());
+    }
+    Ok(child)
+}
+
+/// For the already elevated desktop only. The caller must pin the verified
+/// installer image until this function returns. No shell or caller arguments.
+#[cfg(feature = "desktop")]
+pub fn launch_verified_update(path: &std::path::Path) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut setup = Command::new(path);
+    setup
+        .arg("/UPDATE")
+        .current_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let slot = CHILD_JOB.lock().map_err(|_| io::ErrorKind::Other)?;
+    let mut child = spawn_setup(slot.as_ref(), setup)?;
+    if child.try_wait()?.is_some() {
+        return Err(io::ErrorKind::Other.into());
+    }
     Ok(())
 }
 
@@ -261,6 +326,38 @@ fn matches_udp6_relay(rows: &[MIB_UDP6ROW_OWNER_PID], pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn failed_setup_restores_strict_worker_limits() {
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+
+        // Use an empty, unassigned job. The test runner never joins it.
+        // SAFETY: null name and attributes request a private job.
+        let raw = unsafe { CreateJobObjectW(null(), null()) };
+        assert!(!raw.is_null());
+        // SAFETY: this test is the sole owner of the returned handle.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        set_limits(&job, 0).unwrap();
+        let invalid = std::process::Command::new("invalid\0installer");
+        assert!(spawn_setup(Some(&job), invalid).is_err());
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: limits is a writable buffer of exactly the requested type.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of_val(&limits) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+        assert_eq!(
+            limits.BasicLimitInformation.LimitFlags,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        );
+    }
 
     fn parse_rows(table: &[u32]) -> io::Result<&[MIB_TCPROW_OWNER_PID]> {
         // SAFETY: a synthetic table of TCPv4 owner records.

@@ -48,6 +48,8 @@ In the desktop app, open **Settings → Updates**. Both automatic options defaul
 
 On Windows, setup tries to restart WirePilot after an in-app update. Check your version, startup settings and connections after installation.
 
+**If setup disappears after confirmation in WirePilot 0.8.1 or 0.8.2 on Windows**, follow the manual installation steps above. Verify the installer, quit WirePilot from the system tray if it is still running, then run the installer directly. You can install over your existing copy. Open WirePilot from the Start menu afterward. These versions can close setup when they stop their background processes.
+
 ### macOS Keychain and reopening
 
 An update started in WirePilot closes the old app and opens the system installer. For up to 30 minutes a one-time process running as the same user waits for a new receipt for the expected version. It checks the installed bundle in `/Applications`, its signature and the executable hash from the verified package before asking macOS to open it. Cancellation does not start the app. The process removes its own temporary package after installation or cancellation. If the installer is still open at timeout, it leaves the package alone. There is no permanent login item for this task.

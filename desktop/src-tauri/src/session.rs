@@ -6,8 +6,6 @@ use std::io::{self, BufReader};
 use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-#[cfg(windows)]
-use std::sync::OnceLock;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -189,8 +187,7 @@ struct Owned(Child);
 // and manager can nest their own jobs without losing desktop crash cleanup.
 #[cfg(windows)]
 pub(crate) fn contain_children() -> Result<()> {
-    static JOB: OnceLock<Result<()>> = OnceLock::new();
-    *JOB.get_or_init(|| windows::contain_children().map_err(|_| "job_unavailable"))
+    windows::contain_children().map_err(|_| "job_unavailable")
 }
 
 impl Owned {

@@ -421,6 +421,12 @@ fn same_file(file: &File, path: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn launch(path: &Path) -> Result<()> {
+    // When already elevated, runas can start setup as our direct child.
+    // Avoid terminating it along with the proxy and VPN at desktop exit.
+    if crate::session::admin() {
+        return wirepilot::windows::launch_verified_update(path).map_err(|_| INSTALL);
+    }
+    // A standard user still needs the system elevation prompt.
     use std::{
         ffi::c_void,
         os::windows::ffi::OsStrExt,
