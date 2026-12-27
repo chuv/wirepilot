@@ -66,7 +66,8 @@ async function open(t, fake = false, appOrigin = false) {
 // Production desktop IPC contracts exercised with deterministic replies.
 // Nothing opens a socket, changes the host firewall or reads a real profile.
 async function desktopWindow(t, options = {}) {
-  const ui = await open(t, false, !!options.updater)
+  // Every simulated desktop session must keep its settings across reloads.
+  const ui = await open(t, false, true)
   const { page } = ui
   await page.addInitScript((settings) => {
     const ids = ['a', 'b', 'c', 'd'].map((c) => c.repeat(8) + '-0000-4000-8000-000000000001')
@@ -668,6 +669,7 @@ test('macOS explicit proxy starts, fails over, persists options and never reques
     [],
   )
   await page.reload()
+  assert.equal((await state()).autoConnect, false)
   await button('Подключить').waitFor()
   assert.deepEqual(await calls(), [])
   assert.equal(await page.evaluate(() => window.intervals.size), 0)
