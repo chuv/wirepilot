@@ -15,8 +15,8 @@ before(async () => {
 after(async () => await browser?.close())
 
 // Exercise the real packaged UI with no core, real profiles or network.
-async function open(t, { fresh = false } = {}) {
-  const page = await browser.newPage({ locale: 'ru-RU', offline: true })
+async function open(t, { fresh = false, english = false } = {}) {
+  const page = await browser.newPage({ locale: english ? 'en-US' : 'ru-RU', offline: true })
   page.setDefaultTimeout(4000)
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
@@ -150,11 +150,11 @@ async function open(t, { fresh = false } = {}) {
             const stored = { ...data, ...preview, id: next }
             preview = undefined
             if (window.failSave) throw window.failSave
+            if (stored.kind === 'subscription' && window.deviceRequired && !stored.device_required) {
+              preview = { kind: 'subscription', id: 'preview:' + ++serial, device_required: true }
+              return preview
+            }
             if (stored.kind === 'subscription' && window.plainDownload) {
-              if (window.deviceRequired && !stored.device_required) {
-                preview = { kind: 'subscription', id: 'preview:' + ++serial, device_required: true }
-                return preview
-              }
               preview = { kind: 'subscription', id: 'preview:' + ++serial, servers: 3, plain_vless: true }
               return preview
             }
@@ -181,9 +181,12 @@ async function open(t, { fresh = false } = {}) {
   await page.goto(pathToFileURL(resolve('dist-preview/WirePilot.html')).href, { timeout: 15000 })
   const button = (name) => page.getByRole('button', { name, exact: true })
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('wirepilot.v3.monitor')).providers)
-  await button('Провайдеры').waitFor({ state: 'attached', timeout: 15000 })
-  await button('Провайдеры').click()
-  await button(fresh ? 'Добавить провайдера' : 'Сервер · Test').waitFor()
+  const providers = button(english ? 'Providers' : 'Провайдеры')
+  await providers.waitFor({ state: 'attached', timeout: 15000 })
+  await providers.click()
+  await button(
+    fresh ? (english ? 'Add provider' : 'Добавить провайдера') : english ? 'Server · Test' : 'Сервер · Test',
+  ).waitFor()
   return { page, button, saved }
 }
 
@@ -353,6 +356,40 @@ test('a failed download requires fresh inspection and approval before retry', as
     /example\.test|private|preview:/,
   )
 })
+
+for (const english of [false, true]) {
+  test(
+    'a device limit after HWID approval explains how to free a slot in ' + (english ? 'English' : 'Russian'),
+    async (t) => {
+      const { page, button, saved } = await open(t, { fresh: true, english })
+      await page.evaluate(() => (window.deviceRequired = true))
+      await button(english ? 'Add provider' : 'Добавить провайдера').click()
+      await page.locator('#source-link').fill('https://example.test/private')
+      await button(english ? 'Add' : 'Добавить').click()
+      const download = button(english ? 'Download and add' : 'Скачать и добавить')
+      await download.click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('checkbox').check()
+      await page.evaluate(() => (window.failSave = 'subscription_device_limit'))
+      await download.click()
+      const alert = dialog.getByRole('alert')
+      await alert.waitFor()
+      const text = await alert.innerText()
+      assert.match(
+        text,
+        english
+          ? /Device limit reached.*Remove an unused device.*provider account.*contact support/i
+          : /Достигнут лимит устройств.*Удали неиспользуемое устройство.*кабинете провайдера.*поддержку/i,
+      )
+      assert.doesNotMatch(text, /private|example\.test|preview:|subscription_device_limit/)
+      assert.deepEqual(await saved(), [])
+      assert.deepEqual(await page.evaluate(() => window.saves), [
+        { source: 'preview:1' },
+        { source: 'preview:2', confirmDevice: true },
+      ])
+    },
+  )
+}
 
 test('one local clipboard node imports immediately using its opaque preview handle', async (t) => {
   const { page, button, saved } = await open(t)
