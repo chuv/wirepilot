@@ -77,7 +77,7 @@ async function open(t, native = false, empty = false) {
               return {
                 client: 'ProxyBridge',
                 rows: [
-                  { apps: 'editor.exe;C:\\Apps\\tool.exe', enabled: true, tcp: true, direct: false },
+                  { apps: 'editor.exe;C:\\Apps\\tool.exe', enabled: true, protocol: 'tcp', direct: false },
                   { skip: 'target', harmless: false },
                 ],
               }
@@ -142,20 +142,23 @@ test('a first run can save proxy candidates without converting them to direct ru
 })
 
 test('the journal distinguishes a proxy without a provider from an explicit direct rule', async (t) => {
-  const { page, button, dialog, upload } = await open(t, true, true)
-  await upload(
-    'rules.json',
-    JSON.stringify(
-      ['PROXY', 'DIRECT'].map((action, i) => ({
-        action,
-        processNames: i ? 'other.exe' : 'editor.exe',
-        protocol: 'TCP',
-        targetHosts: '*',
-        targetPorts: '*',
-        enabled: true,
-      })),
-    ),
-  )
+  const { page, button, dialog } = await open(t, true, true)
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    api.invoke = async (op, args) => {
+      if (op === 'choose_rule_file')
+        return {
+          client: 'ProxyBridge',
+          rows: [
+            { apps: 'editor.exe', enabled: true, protocol: 'tcp', direct: false },
+            { apps: 'other.exe', enabled: true, protocol: 'tcp', direct: true },
+          ],
+        }
+      return invoke(op, args)
+    }
+  })
+  await button('Выбрать файл').click()
   await button('Добавить · 2').click()
   await dialog.waitFor({ state: 'hidden' })
   await button('Журнал').click()
@@ -202,7 +205,7 @@ test('empty saved settings are rechecked on focus, preserving user confirmation 
       if (op === 'read_rules' && args.id === 'new')
         return {
           client: 'ProxyBridge',
-          rows: [{ apps: 'after.exe', enabled: true, tcp: true, direct: false }],
+          rows: [{ apps: 'after.exe', enabled: true, protocol: 'tcp', direct: false }],
         }
       return invoke(op, args)
     }

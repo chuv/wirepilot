@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, FileUp, MonitorDown } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
-import { nextId, type TargetKind } from './model'
+import { nextId, ruleProtocols, type TargetKind } from './model'
 import type { Pilot } from './usePilot'
 import {
   previewDetected,
@@ -20,11 +20,12 @@ const locations = {
   desktop: 'Рабочий стол',
   documents: 'Документы',
   downloads: 'Загрузки',
+  preferences: 'Настройки macOS',
 }
 const kinds = {
   settings: 'Настройки',
   export: 'Экспорт',
-  profile: 'Файл PPX',
+  profile: 'Профиль',
   installed: 'Программа установлена',
 }
 const examples: RuleSource[] = [
@@ -38,15 +39,22 @@ function sample(client: RuleSource['client']): DetectedRules {
     rows:
       client === 'ProxyBridge'
         ? [
-            { apps: 'webstorm64.exe', enabled: true, tcp: true, direct: false },
-            { apps: 'C:\\Demo\\Discord\\Update.exe', enabled: true, tcp: false, direct: false },
+            { apps: 'webstorm64.exe', enabled: true, protocol: 'tcp', direct: false },
+            { apps: 'C:\\Demo\\Discord\\Update.exe', enabled: true, protocol: 'both', direct: false },
           ]
-        : [{ apps: 'Zoom.exe', enabled: true, tcp: true, direct: true }],
+        : [{ apps: 'Zoom.exe', enabled: true, protocol: 'tcp', direct: true }],
   }
 }
 
+function heading(source: RuleSource) {
+  return [source.client, source.title || kinds[source.kind], source.active && 'Активный']
+    .filter(Boolean)
+    .join(' · ')
+}
+
 function description(source: RuleSource) {
-  if (source.kind === 'installed') return 'В стандартных папках нет файлов правил.'
+  if (source.kind === 'installed')
+    return 'Не нашёл доступных профилей. Проверь разрешения или выбери файл экспорта.'
   if (source.count === null) return 'Не удалось прочитать файл. Проверь формат и размер до 1 МБ.'
   if (!source.count && source.client === 'ProxyBridge' && source.kind === 'settings')
     return 'Правил нет в сохранённых настройках. Список в окне клиента может отличаться.'
@@ -78,9 +86,8 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
     .map((r) => ({ ...r, target: choices[r.id] ?? r.target }))
   const pending = chosen.filter((r) => conflicts.includes(r.id) && !choices[r.id])
 
-  const emptySettings = sources?.some(
-    (s) => s.client === 'ProxyBridge' && s.kind === 'settings' && s.count === 0,
-  )
+  const emptySettings =
+    !pilot.mac && sources?.some((s) => s.client === 'ProxyBridge' && s.kind === 'settings' && s.count === 0)
 
   // A 3.2 client can have rules in its window and none on disk. Check
   // again on return from the client, only after an explicit search. Never
@@ -132,10 +139,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
     setLoading('Читаю правила…')
     try {
       const data = demo ? sample(source.client) : await invoke<DetectedRules>('read_rules', { id: source.id })
-      const next = previewDetected(data, config, pilot.mode)
-      setFrom(source)
-      setPreview(next)
-      setSelected(next.rules.length <= capacity ? next.rules.map((r) => r.id) : [])
+      show(previewDetected(data, config, pilot.mode, pilot.mac), source)
     } catch (e) {
       setError(
         e === 'rules_changed'
@@ -146,23 +150,31 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
       setLoading('')
     }
   }
-  async function read(input: HTMLInputElement) {
-    const source = input.files?.[0]
-    if (!source) return
-    input.value = ''
+  function show(next: RulePreview, source?: RuleSource) {
+    setFrom(source)
+    setPreview(next)
+    setSelected(next.rules.length <= capacity ? next.rules.map((r) => r.id) : [])
+  }
+  async function read(input?: HTMLInputElement) {
+    const source = input?.files?.[0]
+    if (input) input.value = ''
     reset()
     setLoading('Читаю правила…')
     try {
-      const next = await previewRules(source, config, pilot.mode)
-      setPreview(next)
-      setSelected(next.rules.length <= capacity ? next.rules.map((r) => r.id) : [])
+      if (demo) {
+        if (source) show(await previewRules(source, config, pilot.mode))
+      } else {
+        const data = await invoke<DetectedRules | null>('choose_rule_file')
+        if (data) show(previewDetected(data, config, pilot.mode, pilot.mac))
+      }
     } catch {
-      setError('Не удалось прочитать правила. Проверь формат файла и размер до 1 МБ.')
+      setError('Не удалось прочитать правила. Проверь доступ, формат файла и размер до 1 МБ.')
     } finally {
       setLoading('')
     }
   }
-  const blocked = !!pending.length || !chosen.length || chosen.length > capacity || !!pilot.busy || pilot.editingLocked
+  const blocked =
+    !!pending.length || !chosen.length || chosen.length > capacity || !!pilot.busy || pilot.rulesLocked
   async function save() {
     if (blocked) return
     const first = nextId(config.rules)
@@ -179,15 +191,17 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
         void save()
       }}
     >
-      <input
-        ref={file}
-        type="file"
-        aria-label="Файл правил"
-        hidden
-        accept=".json,.pbprofile,.ppx,.xml"
-        disabled={!!loading}
-        onChange={(e) => void read(e.currentTarget)}
-      />
+      {demo && (
+        <input
+          ref={file}
+          type="file"
+          aria-label="Файл правил"
+          hidden
+          accept=".json,.pbprofile,.ppx,.xml"
+          disabled={!!loading}
+          onChange={(e) => void read(e.currentTarget)}
+        />
+      )}
       {!preview ? (
         <>
           <div className="rule-source-actions">
@@ -204,15 +218,22 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
               type="button"
               className="secondary"
               disabled={!!loading}
-              onClick={() => file.current?.click()}
+              onClick={() => (demo ? file.current?.click() : void read())}
             >
               <FileUp size={16} />
               Выбрать файл
             </button>
           </div>
           <small>
-            ProxyBridge (.json, .pbprofile) или Proxifier (.ppx). Переносятся только правила приложений.
+            ProxyBridge 3 и 4 (.json, .pbprofile) или Proxifier (.ppx). Копируются только правила приложений.
+            Изменения в исходном профиле на них не влияют.
           </small>
+          {pilot.mac && (
+            <small>
+              Для поиска macOS может запросить доступ к данным других приложений. Можно выбрать файл экспорта
+              вручную.
+            </small>
+          )}
           {demo && <small className="rule-demo">В демо поиск показывает примеры.</small>}
           {emptySettings && (
             <details className="restore-rules">
@@ -224,7 +245,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
               </small>
               <small>
                 {demo
-                  ? 'Поиск на диске доступен в режиме «Этот компьютер».'
+                  ? 'В приложении WirePilot проверит настройки ещё раз, когда ты вернёшься.'
                   : 'Вернись в WirePilot. Проверим настройки ещё раз. Если список пуст, повтори поиск или выбери файл экспорта.'}
               </small>
             </details>
@@ -245,10 +266,10 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
                   >
                     <span>
                       <b>
-                        {s.client} · {kinds[s.kind]}
-                        {sources.filter((other) => other.client === s.client && other.kind === s.kind)
-                          .length > 1
-                          ? ' №' + (i + 1)
+                        {heading(s)}
+                        {sources.filter((other) => heading(other) === heading(s)).length > 1
+                          ? ' №' +
+                            sources.slice(0, i + 1).filter((other) => heading(other) === heading(s)).length
                           : ''}
                       </b>
                       <small>{description(s)}</small>
@@ -271,13 +292,19 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
       )}
       {from && (
         <small>
-          {kinds[from.kind]} · {description(from)}
+          {heading(from)} · {description(from)}
+        </small>
+      )}
+      {pilot.mac && !!rules.length && (
+        <small>
+          Путь .app включает вложенные процессы. Для имени или идентификатора приложения копируется путь к его
+          основному исполняемому файлу.
         </small>
       )}
       {preview && !rules.length && <small>Нет правил для добавления.</small>}
       {!!conflicts.length && (
         <div className="import-conflicts">
-          <small>Для одного EXE найдены разные выходы. Выбери нужный или сними отметку в списке.</small>
+          <small>Для приложения найдены разные выходы. Выбери нужный или сними отметку в списке.</small>
           <div>
             {rules
               .filter((r) => conflicts.includes(r.id))
@@ -336,7 +363,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
                         ? 'Напрямую'
                         : 'Через прокси'}
                     {' · '}
-                    {r.protocol === 'tcp' ? 'TCP' : 'TCP и UDP'}
+                    {ruleProtocols[r.protocol ?? 'both']}
                     {!r.enabled && ' · Выкл.'}
                   </small>
                 </span>

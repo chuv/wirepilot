@@ -301,10 +301,8 @@ const MAX_LINK: usize = 8192;
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_DOCUMENT: usize = 2 * 1024 * 1024;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::local::local_path;
-#[cfg(target_os = "macos")]
-use installed::local_path;
 
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Default, Serialize, serde::Deserialize)]

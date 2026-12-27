@@ -9,7 +9,7 @@ WirePilot routes selected apps through a proxy on Windows x64 and Macs with Appl
 - **Local proxy.** HTTP CONNECT and SOCKS5 share a single port on `127.0.0.1`. WirePilot looks for a free port starting at 2316.
 - **Provider import.** Copy providers from installed apps, paste a link or open a configuration file or QR code. WirePilot supports VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard and AmneziaWG. You can also import compatible AmneziaVPN client exports. See [supported formats and limits](docs/import.md).
 - **Failover.** WirePilot checks the active connection over HTTPS. If it fails, WirePilot tries backup servers in order. You choose when to switch back to the primary server.
-- **Per-app routing.** The first enabled rule that matches an app determines whether its traffic goes through the proxy or follows the direct route.
+- **Per-app routing.** The first enabled rule that matches an app determines whether its traffic goes through the proxy or follows the direct route. [Copy application rules](docs/import.md#application-rules) from ProxyBridge 3 or 4 and Proxifier on Windows and macOS.
 - **Optional VPN.** Control an existing Cisco Secure Client installation or use OpenConnect with a compatible VPN and a client certificate.
 
 ## Install and run

@@ -1,11 +1,9 @@
 //! V2rayU 4.x (V2raySubscription.swift and V2rayServer.swift). Only the
 //! two UserDefaults lists are authoritative. Never instantiate archived classes.
 use super::{MAX_DOCUMENT, Payload, Result, Source, download, formats, installed, labels, share};
-use plist::{
-    Dictionary, Value,
-    stream::{Event, Reader},
-};
-use std::{collections::HashSet, io::Cursor, path::Path};
+use crate::local::decode_plist as decode;
+use plist::{Dictionary, Value};
+use std::path::Path;
 
 const PREFS: &str = "Library/Preferences/net.yanue.V2rayU.plist";
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -17,39 +15,6 @@ pub(super) fn read(home: &Path) -> Result<Vec<(Source, Payload)>> {
     };
     let prefs = decode(&bytes).ok_or(installed::FAILED)?;
     scan(prefs.as_dictionary().ok_or(installed::FAILED)?)
-}
-
-// Binary property lists may refer to a single large object repeatedly.
-// Bound the expanded stream as well as the bytes read from disk.
-fn decode(bytes: &[u8]) -> Option<Value> {
-    let mut budget = 3 * bytes.len() + 4096;
-    let mut depth = 0usize;
-    let stream = Reader::new(Cursor::new(bytes))
-        .take(65536)
-        .take_while(|item| {
-            let cost = match item {
-                Ok(Event::StartArray(n) | Event::StartDictionary(n)) => {
-                    if n.is_some_and(|len| len > 16384) {
-                        return false;
-                    }
-                    depth += 1;
-                    1
-                }
-                Ok(Event::EndCollection) => {
-                    depth = depth.saturating_sub(1);
-                    1
-                }
-                Ok(Event::Data(v)) => v.len(),
-                Ok(Event::String(s)) => s.len(),
-                _ => 1,
-            };
-            if cost > budget || depth > 16 {
-                return false;
-            }
-            budget -= cost;
-            true
-        });
-    Value::from_events(stream).ok()
 }
 
 struct Record {

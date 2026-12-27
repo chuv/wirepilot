@@ -1,7 +1,11 @@
-use super::{Client::*, projection::parse, scan::Files};
+use super::{Client::*, scan::Files};
 use serde_json::{Value, json};
 use std::fs;
 use uuid::Uuid;
+
+fn parse(client: super::Client, bytes: &[u8]) -> super::Result<super::Import> {
+    super::projection::parse(client, bytes, false)
+}
 
 const BACKUP: &str = r#"[{"processNames":"client.exe; helper.exe","protocol":"TCP","enabled":true,"targetHosts":"*","targetPorts":"*","action":"PROXY"}]"#;
 
@@ -48,7 +52,7 @@ fn current_settings_empty_and_dated_export_are_distinct_and_change_invalidates_h
     let preview = serde_json::to_value(files.read(id).unwrap()).unwrap();
     assert_eq!(
         preview["rows"][0],
-        json!({"apps":"client.exe;helper.exe","tcp":true,"direct":false,"enabled":true})
+        json!({"apps":"client.exe;helper.exe","protocol":"tcp","direct":false,"enabled":true})
     );
     fs::write(&backup, "[]").unwrap();
     assert!(files.read(id).is_err());
@@ -92,7 +96,7 @@ fn bridge_returns_only_approved_selectors_and_constant_skip_codes() {
     assert_eq!(rows.len(), 9);
     assert_eq!(
         rows[0],
-        json!({"apps":"sample.exe","tcp":false,"direct":false,"enabled":false})
+        json!({"apps":"sample.exe","protocol":"both","direct":false,"enabled":false})
     );
     for row in &rows[1..] {
         assert!(row.get("skip").is_some())
@@ -121,11 +125,11 @@ fn proxifier_projects_utf16_fields_and_keeps_restrictions() {
     assert_eq!(rows[0]["skip"], "loopback");
     assert_eq!(
         rows[1],
-        json!({"apps":"editor.exe;C:\\Моя программа\\helper.exe","enabled":true,"direct":false,"tcp":true})
+        json!({"apps":"editor.exe;C:\\Моя программа\\helper.exe","enabled":true,"direct":false,"protocol":"tcp"})
     );
     assert_eq!(
         rows[2],
-        json!({"apps":"mail.exe","enabled":false,"direct":true,"tcp":true})
+        json!({"apps":"mail.exe","enabled":false,"direct":true,"protocol":"tcp"})
     );
     for n in 3..6 {
         assert_eq!(rows[n]["harmless"], false)
@@ -170,4 +174,69 @@ fn malformed_and_oversized_profiles_cannot_be_read() {
     ] {
         fs::remove_dir(path).unwrap()
     }
+}
+
+#[test]
+fn installed_profiles_are_distinct_active_first_and_safe_to_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let pb = dir.join("ProxyBridge");
+    let pp = dir.join("Proxifier4/Profiles");
+    fs::create_dir_all(pb.join("profiles")).unwrap();
+    fs::create_dir_all(&pp).unwrap();
+    fs::write(pb.join("settings.json"), r#"{"ActiveProfileName":"Work"}"#).unwrap();
+    fs::write(pb.join("config.json"), r#"{"ProxyRules":[]}"#).unwrap();
+    fs::write(pb.join("profiles/Backup.pbprofile"), r#"{"ProxyRules":[]}"#).unwrap();
+    let work = pb.join("profiles/Work.pbprofile");
+    let current = json!({
+        "DefaultProxyConfigId": 2, "ProxyConfigs": [{"Id":2,"Type":"SOCKS5","Password":"secret"}],
+        "ProxyRules":[{"Name":"sensitive","ProcessName":"sample.exe","IsEnabled":true,
+        "TargetHosts":"*","TargetPorts":"*","TargetDomains":"","Protocol":"TCP",
+        "Action":"PROXY","ProxyConfigId":0,"LocalhostViaProxy":false}]
+    });
+    fs::write(&work, current.to_string()).unwrap();
+    let ppx = pp.join("example.test.ppx");
+    fs::write(&ppx, r#"<ProxifierProfile platform="Windows"><RuleList><Rule enabled="true"><Action type="Direct"/><Applications>direct.exe</Applications></Rule></RuleList></ProxifierProfile>"#).unwrap();
+    let mut files = Files::default();
+    files.collect(&[(dir.to_owned(), "roaming")], None);
+    let list = files.discover();
+    assert_eq!(list.len(), 4);
+    assert_private(&serde_json::to_value(&list).unwrap());
+    assert!(list[0].active);
+    assert_eq!(list[0].title.as_deref(), Some("Work"));
+    assert_eq!(list[0].count, Some(1));
+    let copied = serde_json::to_value(files.read(&list[0].id).unwrap()).unwrap();
+    assert_private(&copied);
+    assert_eq!(
+        copied,
+        serde_json::to_value(super::from_file(&work).unwrap()).unwrap()
+    );
+    let other = list.iter().find(|s| s.client == Proxifier).unwrap();
+    assert_eq!(other.title, None);
+    assert_eq!(
+        serde_json::to_value(files.read(&other.id).unwrap()).unwrap()["rows"][0]["apps"],
+        "direct.exe"
+    );
+    fs::remove_file(work).unwrap();
+    assert!(files.read(&list[0].id).is_err());
+    assert_eq!(copied["rows"][0]["apps"], "sample.exe");
+}
+
+#[test]
+fn active_profile_has_priority_even_at_the_scan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let pb = dir.path().join("ProxyBridge");
+    let profiles = pb.join("profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    fs::write(pb.join("settings.json"), r#"{"ActiveProfileName":"Zulu"}"#).unwrap();
+    for n in 0..50 {
+        fs::write(profiles.join(format!("Before{n}.pbprofile")), "[]").unwrap();
+    }
+    fs::write(profiles.join("Zulu.pbprofile"), BACKUP).unwrap();
+    let mut files = Files::default();
+    files.collect(&[(dir.path().to_owned(), "roaming")], None);
+    let list = files.discover();
+    assert_eq!(list.len(), 48);
+    assert!(list[0].active);
+    assert_eq!(list[0].count, Some(1));
 }

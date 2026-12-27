@@ -1,42 +1,7 @@
 //! Only display metadata. No DNS, geolocation or use of the server field.
 use super::Node;
 
-pub(super) fn title(raw: &str) -> Option<String> {
-    // Hiddify may use a URL, a domain or a share code as a profile's name.
-    // Accept short human names and avoid partially redacting a secret.
-    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = clean
-        .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_ascii())
-        .trim();
-    if text.is_empty()
-        || text.chars().count() > 42
-        || !text.chars().any(char::is_alphabetic)
-        || !text
-            .chars()
-            .all(|c| c.is_alphabetic() || c.is_ascii_digit() || " -()•".contains(c))
-        || text.split([' ', '-', '(', ')', '•']).any(|s| {
-            let digits = s.chars().filter(char::is_ascii_digit).count();
-            s.chars().count() > 18
-                || digits > 3
-                || (digits > 0 && !s.chars().all(|c| c.is_ascii_digit()))
-                || matches!(
-                    s.to_lowercase().as_str(),
-                    "token"
-                        | "key"
-                        | "secret"
-                        | "password"
-                        | "uuid"
-                        | "auth"
-                        | "api"
-                        | "пароль"
-                        | "ключ"
-                )
-        })
-    {
-        return None;
-    }
-    Some(text.to_owned())
-}
+pub(super) use crate::local::profile_title as title;
 
 // Only ISO country codes, no arbitrary pairs of letters or emoji.
 const ISO: &str = "ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw";

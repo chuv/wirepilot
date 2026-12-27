@@ -10,8 +10,9 @@ export interface RulePreview {
 }
 type Input = {
   apps: string
+  partial?: keyof typeof errors
   enabled: boolean
-  tcp: boolean
+  protocol: NonNullable<Rule['protocol']>
   direct: boolean
 }
 type Skipped = { reason: string; harmless?: boolean }
@@ -19,7 +20,17 @@ export interface RuleSource {
   id: string
   client: RulePreview['source']
   kind: 'settings' | 'export' | 'profile' | 'installed'
-  location: 'roaming' | 'local' | 'shared' | 'programs' | 'desktop' | 'documents' | 'downloads'
+  location:
+    | 'roaming'
+    | 'local'
+    | 'shared'
+    | 'programs'
+    | 'desktop'
+    | 'documents'
+    | 'downloads'
+    | 'preferences'
+  active?: boolean
+  title?: string | null
   count: number | null
   modified?: number | null
 }
@@ -34,6 +45,7 @@ const errors = {
   wildcard,
   localhost: 'Проксирование локальных адресов не поддерживается',
   protocol: 'Нужен TCP или TCP и UDP вместе',
+  unresolved: 'Не удалось однозначно определить приложение на этом Mac',
   default: 'Правило по умолчанию',
   loopback: 'Исключение для этого компьютера',
 }
@@ -43,6 +55,8 @@ export interface DetectedRules {
 }
 const all = (value: unknown) => typeof value === 'string' && ['', '*'].includes(value.trim())
 
+// Browser-only demo. The desktop file picker and installed profiles both
+// use the native parser, so the WebView never receives the original file.
 function proxyBridge(json: string): (Input | Skipped)[] {
   const file = JSON.parse(json)
   const exported = Array.isArray(file)
@@ -60,13 +74,14 @@ function proxyBridge(json: string): (Input | Skipped)[] {
         'TargetDomains',
         'LocalhostViaProxy',
         'ProxyConfigId',
+        'Name',
       ]
   return rows.map((r): Input | Skipped => {
     if (!r || typeof r !== 'object' || Object.keys(r).some((k) => !allowed.includes(k))) return invalid
     // ProxyBridge 3 exports an array. Config files and .pbprofile wrap rules in ProxyRules.
     const apps = exported ? r.processNames : r.ProcessName
     const enabled = exported ? r.enabled : r.IsEnabled
-    const protocol = exported ? r.protocol : r.Protocol
+    let protocol = exported ? r.protocol : r.Protocol
     const route = exported ? r.action : r.Action
     if (typeof apps !== 'string' || typeof enabled !== 'boolean') return invalid
     if (
@@ -81,8 +96,14 @@ function proxyBridge(json: string): (Input | Skipped)[] {
     if (route !== 'DIRECT' && route !== 'PROXY') return action
     if (route === 'PROXY' && (r.ProxyConfigId !== undefined || file.ProxyConfigs !== undefined)) {
       if (!Number.isSafeInteger(r.ProxyConfigId) || !Array.isArray(file.ProxyConfigs)) return action
+      const id =
+        r.ProxyConfigId ||
+        (file.ProxyConfigs.some((p: { Id: number }) => p.Id === file.DefaultProxyConfigId)
+          ? file.DefaultProxyConfigId
+          : file.ProxyConfigs[0]?.Id)
+      if (!Number.isSafeInteger(id) || id < 1) return action
       const proxy = file.ProxyConfigs.filter(
-        (p: unknown) => p && typeof p === 'object' && 'Id' in p && p.Id === r.ProxyConfigId,
+        (p: unknown) => p && typeof p === 'object' && 'Id' in p && p.Id === id,
       )
       if (
         proxy.length !== 1 ||
@@ -90,8 +111,9 @@ function proxyBridge(json: string): (Input | Skipped)[] {
         !['socks5', 'http'].includes(proxy[0].Type.toLowerCase())
       )
         return action
+      if (proxy[0].Type.toLowerCase() === 'http') protocol = 'TCP'
     }
-    return { apps, enabled, tcp: protocol === 'TCP', direct: route === 'DIRECT' }
+    return { apps, enabled, protocol: protocol === 'TCP' ? 'tcp' : 'both', direct: route === 'DIRECT' }
   })
 }
 
@@ -146,7 +168,7 @@ function proxifier(xml: string): (Input | Skipped)[] {
         return { reason: errors.loopback, harmless: true }
     }
     if (!all(hosts) || !all(value('Ports'))) return filter
-    return { apps, enabled: enabled === 'true', tcp: true, direct }
+    return { apps, enabled: enabled === 'true', protocol: 'tcp', direct }
   })
 }
 
@@ -160,14 +182,22 @@ export async function previewRules(file: File, config: Config, mode: Mode): Prom
   return buildPreview(xml ? 'Proxifier' : 'ProxyBridge', rows, config, mode)
 }
 
-export function previewDetected(data: DetectedRules, config: Config, mode: Mode) {
+export function previewDetected(data: DetectedRules, config: Config, mode: Mode, mac = false) {
+  const messages = mac
+    ? {
+        ...errors,
+        wildcard: 'Нужен точный путь, имя процесса или идентификатор приложения без масок',
+        protocol: 'Этот протокол не поддерживается для выбранного прокси',
+      }
+    : errors
   return buildPreview(
     data.client,
     data.rows.map((row) =>
-      'skip' in row ? { reason: errors[row.skip] ?? invalid.reason, harmless: row.harmless } : row,
+      'skip' in row ? { reason: messages[row.skip] ?? invalid.reason, harmless: row.harmless } : row,
     ),
     config,
     mode,
+    mac,
   )
 }
 
@@ -176,6 +206,7 @@ function buildPreview(
   rows: (Input | Skipped)[],
   config: Config,
   mode: Mode,
+  mac = false,
 ): RulePreview {
   if (rows.length > 512) throw Error()
   const rules: Rule[] = []
@@ -184,28 +215,35 @@ function buildPreview(
   // Only reconcile flat, independent name rules. A filtered or path-based
   // exception could overlap a later rule, so keep the full review there.
   const independentNames =
-    source === 'ProxyBridge' && rows.every((r) => 'apps' in r && !r.apps.includes('\\'))
+    !mac && source === 'ProxyBridge' && rows.every((r) => 'apps' in r && !r.apps.includes('\\'))
   const conflicts = new Set<number>()
   let next = nextId(config.rules)
+  let inputCount = 0
   rows.forEach((row, i) => {
     function skip(reason: string, harmless = false) {
       skipped.push('№' + (i + 1) + ' · ' + reason)
       if (!harmless) review = true
     }
     if ('reason' in row) return skip(row.reason, row.harmless)
-    const parts = row.apps.split(source === 'Proxifier' ? ';' : /[;,]/, 513)
+    if (!['tcp', 'udp', 'both'].includes(row.protocol) || (!mac && row.protocol === 'udp'))
+      return skip(errors.protocol)
+    const parts = row.apps.split(mac || source === 'Proxifier' ? ';' : /[;,]/, 513)
     if (parts.length > 512) throw Error()
     const apps = parts.map((s) => s.trim()).filter(Boolean)
-    if (rules.length + skipped.length + apps.length > 512) throw Error()
+    inputCount += apps.length
+    if (inputCount > 512) throw Error()
     // A delimiter inside quotes must not create an unrelated basename rule.
     if (!apps.length || apps.some((s) => s.includes('"') && !/^"[^"]+"$/.test(s))) return skip(wildcard)
+    if (row.partial)
+      skip(row.partial === 'unresolved' ? errors.unresolved : 'Часть имён задана маской', !row.enabled)
     for (const app of apps) {
       const path = app.replace(/^"([^"]+)"$/, '$1')
-      if (!/^(?:[a-z]:\\)?[\p{L}\d +()._\\-]+\.exe$/iu.test(path)) {
+      if (!mac && !/^(?:[a-z]:\\)?[\p{L}\d +()._\\-]+\.exe$/iu.test(path)) {
         skip(wildcard, !row.enabled)
         continue
       }
       if (
+        !mac &&
         /(?:^|\\)(?:system|svchost|services|lsass|wininit|csrss|smss|winlogon|proxifier|proxybridge|vpnui|hiddify)\.exe$/i.test(
           path,
         )
@@ -219,23 +257,27 @@ function buildPreview(
       const rule: Rule = {
         id: next,
         path,
-        match: path.includes('\\') ? 'exact' : 'name',
-        ...(row.tcp ? { protocol: 'tcp' } : {}),
+        match: mac || path.includes('\\') ? 'exact' : 'name',
+        ...(mac || row.protocol === 'tcp' ? { protocol: row.protocol } : {}),
         enabled: row.enabled,
         target: row.direct ? 'direct' : 'proxy',
       }
-      if (independentNames) {
+      if (mac && /(?:^|\/)(?:Proxifier\.app|Proxifier)(?:\/|$)/i.test(path)) {
+        skip('Служебное приложение', !row.enabled)
+        continue
+      }
+      if (independentNames || mac) {
         const earlier = rules.find((r) => r.path.toLowerCase() === path.toLowerCase())
         if (earlier && earlier.protocol === rule.protocol && earlier.enabled === rule.enabled) {
           if (earlier.target === rule.target) skip('Повторяющееся правило', true)
           else {
             conflicts.add(earlier.id)
-            skip('Разные выходы для одного EXE. Выбери выход в окне импорта.', true)
+            skip('Для приложения указаны разные выходы. Выбери один в окне импорта.', true)
           }
           continue
         }
       }
-      const reason = ruleError(rule, [...config.rules, ...rules], mode)
+      const reason = ruleError(rule, [...config.rules, ...rules], mode, mac)
       if (reason) skip(reason, !row.enabled)
       else if (next >= 0xffff_ffff) skip('Закончились номера правил')
       else {

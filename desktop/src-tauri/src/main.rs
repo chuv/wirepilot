@@ -5,7 +5,7 @@ mod diagnostics;
 #[cfg(any(windows, target_os = "macos"))]
 mod health;
 mod imports;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod local;
 #[cfg(target_os = "macos")]
 mod mac_system;
@@ -274,6 +274,27 @@ async fn read_rules(id: String) -> Result<rule_sources::Import> {
 }
 
 #[tauri::command]
+async fn choose_rule_file() -> Result<Option<rule_sources::Import>> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return blocking(|| {
+        let Some(file) = rfd::FileDialog::new()
+            .set_title("Выбрать файл правил")
+            .add_filter(
+                "ProxyBridge и Proxifier",
+                &["json", "pbprofile", "ppx", "xml"],
+            )
+            .pick_file()
+        else {
+            return Ok(None);
+        };
+        rule_sources::from_file(&file).map(Some)
+    })
+    .await;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Err("unsupported_platform")
+}
+
+#[tauri::command]
 async fn choose_port(reserved: Vec<u16>, requested: Option<u16>) -> Result<u16> {
     blocking(move || ports::choose(reserved, requested)).await
 }
@@ -471,6 +492,7 @@ fn main() {
             match_node,
             discover_rules,
             read_rules,
+            choose_rule_file,
             choose_port,
             save_source,
             inspect_source,

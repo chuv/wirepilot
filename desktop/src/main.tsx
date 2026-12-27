@@ -113,11 +113,7 @@ function Side({ p, page, go, open, update }: View & { update: boolean }) {
         <Wordmark />
         WirePilot
       </div>
-      <nav aria-label="Разделы">
-        {navigation
-          .filter(([id]) => (id !== 'apps' || p.hasInterception) && (id !== 'cisco' || p.hasVpn))
-          .map(nav)}
-      </nav>
+      <nav aria-label="Разделы">{navigation.filter(([id]) => id !== 'cisco' || p.hasVpn).map(nav)}</nav>
       <div className="side-bottom">
         <nav aria-label="Параметры">
           {nav(['settings', Settings2])}
@@ -500,9 +496,17 @@ function Rules(view: View) {
       >
         Приложения
       </PanelTitle>
-      {p.desktop && (!home || p.bridge !== 'active' || p.bridgeProblem || p.suspended) && (
-        <Interception p={p} confirm={() => open({ kind: 'apply' })} />
+      {!p.hasInterception && (
+        <div className="notice">
+          <Blocks size={17} />
+          <span>Правила можно импортировать и редактировать. {problem('mac_bridge_unavailable')}</span>
+        </div>
       )}
+      {p.hasInterception &&
+        p.desktop &&
+        (!home || p.bridge !== 'active' || p.bridgeProblem || p.suspended) && (
+          <Interception p={p} confirm={() => open({ kind: 'apply' })} />
+        )}
       {filtered.length > 0 && (
         <div className="rule-grid columns">
           <span>{home ? 'Приложение' : 'Приоритет'}</span>
@@ -799,6 +803,10 @@ function Dialogs({
             {p.desktop &&
               ' Пауза исключает провайдера и все его серверы из подключений и проверок до возобновления. Место в очереди сохраняется.'}
           </Info>
+          <Info icon={FileUp} title="Импорт правил">
+            В разделе «Приложения» можно скопировать правила из ProxyBridge 3 и 4 или Proxifier. Выбери
+            профиль и отметь нужные приложения. Изменения в исходном профиле не затронут WirePilot.
+          </Info>
           {p.mac ? (
             <Info icon={Blocks} title="Приложения">
               {p.hasInterception
@@ -937,16 +945,14 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
             <h1>{pageTitle(p, page)}</h1>
             {page === 'apps' && (
               <div className="tools">
-                {!p.mac && (
-                  <button
-                    className="secondary"
-                    disabled={!!p.busy || p.editingLocked || p.config.rules.length >= 64}
-                    onClick={() => open({ kind: 'importRules' })}
-                  >
-                    <FileUp size={16} />
-                    Импорт правил
-                  </button>
-                )}
+                <button
+                  className="secondary"
+                  disabled={!!p.busy || p.rulesLocked || p.config.rules.length >= 64}
+                  onClick={() => open({ kind: 'importRules' })}
+                >
+                  <FileUp size={16} />
+                  Импорт правил
+                </button>
                 <button
                   className="primary"
                   disabled={!!p.busy || p.rulesLocked || p.config.rules.length >= 64}

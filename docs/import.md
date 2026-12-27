@@ -1,4 +1,4 @@
-# Copying providers to WirePilot
+# Copying providers and application rules to WirePilot
 
 Open **Providers → Add provider**. You can paste a link, load an export, or ask WirePilot to search for installed applications. The search runs locally when you request it. You can also select a portable client's data directory.
 
@@ -20,6 +20,23 @@ A client may use a different storage layout. If its profiles are missing, try se
 **Review the selection.** New profiles with cached servers are preselected. Existing copies and subscriptions that require a download start unchecked. A repeat import replaces an existing copy only when you select it. Pause the active provider or switch to another one first. If you have no providers yet, check which one will be used first. It may connect after import. Add backups separately.
 
 WirePilot stores an independent encrypted copy of each selected record. Editing or deleting the original client configuration has no effect on a saved provider. A copied subscription retains its own HTTPS URL for manual refresh. Refresh contacts the provider directly and may count as a device activation. Changes made by the provider, including revocation, still apply. Refreshing a subscription can replace local edits. Failed downloads, HTML pages and empty results leave the saved servers in place.
+
+## Application rules
+
+Use **Applications → Import rules → Find on this computer**. Select a saved profile, review its applications and routes, then add the checked entries. WirePilot appends independent rules in order. Editing or removing the original profile has no effect after import. A second search never updates your saved rules automatically. All proxy rules use the WirePilot provider queue. Proxy addresses, credentials and provider lists stay in the source app.
+
+| Source | Windows | macOS |
+|---|---|---|
+| ProxyBridge 3 | Saved `config.json` in the ProxyBridge data folder | Saved rules in ProxyBridge preferences |
+| ProxyBridge 4 | `.pbprofile` files in the profiles folder, with the active profile first | The current working rules and saved profiles in ProxyBridge preferences |
+| Proxifier | User `.ppx` profiles in Proxifier and Proxifier4, plus shared `Default.ppx` | Proxifier 3 profiles in the app container and older profiles in Application Support |
+
+The search runs locally on request. macOS may ask for access to other apps' data. You can also use **Choose file** to open a local ProxyBridge JSON export or profile, or a Proxifier XML profile for the same platform. Files are limited to 1 MiB and 512 selectors. Use a full ProxyBridge 4 profile when a rule refers to a particular proxy. If ProxyBridge 3 shows rules that are missing from disk, save or export them first.
+
+- Windows accepts exact executable names and full local EXE paths. TCP and combined TCP/UDP rules are supported. UDP-only rules are skipped on Windows.
+- On macOS, process names and bundle identifiers must resolve to a single local executable. WirePilot checks Applications, Utilities and common command-line directories. A main executable rule may miss traffic from separate helpers or system services. An explicit ProxyBridge `.app/*` pattern includes nested processes. Check the paths in the preview. Rules can be imported without a compatible interception engine. Applying them requires ProxyBridge 4.3.0 and your permission.
+- Proxifier rules use TCP. When ProxyBridge identifies an HTTP proxy, a combined rule imports as TCP. macOS can also import UDP-only rules for compatible routes.
+- WirePilot skips global defaults, address or port filters, blocks, chains and unsupported wildcards. If an omitted condition could affect subsequent rules, the new rules start disabled. Review the skipped items before enabling them. Existing rules retain priority. The plan holds up to 64 rules.
 
 ## WireGuard and Amnezia
 

@@ -1,10 +1,10 @@
 //! Explicit, offline discovery only. Source handles expire on process exit
 //! or content change. Only a separate save may fetch a selected URL.
-#[cfg(windows)]
-use super::local_path;
 use super::{MAX_DOCUMENT, Payload, Result, Source, formats, hiddify};
+use crate::local::local_path;
+pub(super) use crate::local::open_file;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::Path, sync::OnceLock};
+use std::{io::Read, path::Path, sync::OnceLock};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -153,68 +153,6 @@ pub(super) fn folder(base: &Path) -> Result<Scan> {
         }
     }
     Ok(scan.finish())
-}
-
-// Only known paths under the current user's home directory. Reject symlinks,
-// special files and hard links, including redirected parent directories.
-#[cfg(target_os = "macos")]
-pub(super) fn local_path(path: &Path) -> bool {
-    use std::{io::ErrorKind, os::unix::fs::MetadataExt, path::Component};
-    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
-        return false;
-    }
-    for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        match part.symlink_metadata() {
-            Ok(m) if m.is_dir() || (part == path && m.is_file() && m.nlink() == 1) => (),
-            Err(e) if e.kind() == ErrorKind::NotFound => return true,
-            _ => return false,
-        }
-    }
-    true
-}
-
-pub(super) fn open_file(path: &Path) -> Result<Option<File>> {
-    use std::io::ErrorKind;
-    if !local_path(path) {
-        return Err(FAILED);
-    }
-    let mut options = File::options();
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = match options.read(true).open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(FAILED),
-    };
-    let meta = file.metadata().map_err(|_| FAILED)?;
-    if !meta.is_file() {
-        return Err(FAILED);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
-        };
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // The borrowed handle and the writable output both outlive the call.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-            || info.nNumberOfLinks != 1
-            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            return Err(FAILED);
-        }
-    }
-    Ok(Some(file))
 }
 
 pub(super) fn file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {

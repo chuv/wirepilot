@@ -1247,7 +1247,7 @@ export function usePilot(mode: Mode, env: Environment) {
     notify('Провайдер удалён. Правила приложений сохранены.')
   }
   async function updateRules(next: Rule[], message: string, cmd?: object) {
-    if (!hasInterception || (rulesLocked && (mac || !cmd || bridge === 'fault'))) return false
+    if (rulesLocked && (mac || !cmd || bridge === 'fault')) return false
     if (
       next.length > 64 ||
       next.some((r) => ruleError(r, next, mode, mac)) ||
@@ -1260,6 +1260,13 @@ export function usePilot(mode: Mode, env: Environment) {
     const plan = { ...config, rules: next }
     let cancelled = false
     const saved = await perform('rules', async () => {
+      // An older ProxyBridge may be the source of the import. Keep editing
+      // available and require explicit consent after a compatible install.
+      if (!hasInterception) {
+        commit({ ...plan, interceptionEnabled: false }, true)
+        notify(message)
+        return
+      }
       const idle = desktop && bridge === 'active' && !hasProxyRules(plan)
       const restart = mac && bridge === 'active' && !idle
       if (restart) {

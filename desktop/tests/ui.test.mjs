@@ -366,6 +366,12 @@ async function desktopWindow(t, options = {}) {
             origin: 'a'.repeat(64),
           }
         }
+        if (op === 'choose_rule_file') return settings.ruleFile ?? null
+        if (op === 'discover_rules') return settings.ruleSources ?? []
+        if (op === 'read_rules') {
+          if (!settings.ruleSources?.some((source) => source.id === args.id)) throw 'rules_changed'
+          return settings.ruleData
+        }
         if (op === 'choose_path' && settings.mac) return '/Applications/Choice.app'
         if (op === 'processes')
           return settings.mac ? [{ name: 'Test.app', path: '/Applications/Test.app', instances: 1 }] : []
@@ -648,7 +654,7 @@ test('macOS explicit proxy starts, fails over, persists options and never reques
     (await calls()).map((c) => c.op),
     ['start', 'probe', 'publish'],
   )
-  assert.equal(await button('Приложения').count(), 0)
+  assert.ok(await button('Приложения').isEnabled())
   assert.equal(await button('Рабочий VPN').count(), 0)
   assert.equal(await toggle('Перехват приложений').count(), 0)
   assert.match(await page.locator('body').innerText(), /Для правил по приложениям нужен ProxyBridge 4\.3\.0/)
@@ -860,13 +866,107 @@ test('macOS distinguishes a running ProxyBridge from an unconfirmed extension la
   assert.equal(await button('Остановить перехват').count(), 0)
 })
 
+test('macOS imports saved profiles before a compatible bridge is available and stores only selected paths', async (t) => {
+  const { page, button, dialog, calls, state } = await desktopWindow(t, {
+    mac: {},
+    fresh: true,
+    ruleSources: [
+      {
+        id: 'snapshot',
+        client: 'ProxyBridge',
+        location: 'preferences',
+        kind: 'settings',
+        active: true,
+        title: 'Work',
+        count: 3,
+      },
+    ],
+    ruleData: {
+      client: 'ProxyBridge',
+      rows: [
+        { apps: '/Applications/Example.app', protocol: 'both', enabled: true, direct: false },
+        { apps: '/usr/bin/curl', protocol: 'udp', enabled: false, direct: true },
+        { apps: '/usr/bin/nc', protocol: 'tcp', enabled: true, direct: true },
+      ],
+    },
+  })
+  await button('Приложения').click()
+  await page.getByText(/можно импортировать и редактировать/).waitFor()
+  await button('Импорт правил').click()
+  assert.equal(await page.evaluate(() => window.requests.includes('discover_rules')), false)
+  await button('Найти на компьютере').click()
+  await dialog.getByText('ProxyBridge · Work · Активный').click()
+  assert.doesNotMatch(await dialog.innerText(), /EXE|Windows/)
+  assert.match(await dialog.innerText(), /Напрямую · UDP · Выкл/)
+  await dialog.getByLabel('/usr/bin/nc').uncheck()
+  assert.deepEqual((await state()).rules, [])
+  await button('Добавить · 2').click()
+  await dialog.waitFor({ state: 'hidden' })
+  const saved = await state()
+  assert.equal(saved.interceptionEnabled, false)
+  assert.deepEqual(
+    saved.rules.map((r) => [r.path, r.match, r.protocol, r.enabled, r.target]),
+    [
+      ['/Applications/Example.app', 'exact', 'both', true, 'proxy'],
+      ['/usr/bin/curl', 'exact', 'udp', false, 'direct'],
+    ],
+  )
+  assert.doesNotMatch(JSON.stringify(saved), /snapshot|ProxyBridge|Work/)
+  assert.deepEqual(await calls(), [])
+  await page.reload()
+  await button('Приложения').click()
+  await page.getByTitle('/Applications/Example.app', { exact: true }).first().waitFor()
+  assert.deepEqual((await state()).rules, saved.rules)
+  assert.equal(
+    await page.evaluate(() =>
+      window.requests.some((s) => ['discover_rules', 'read_rules', 'apply'].includes(s)),
+    ),
+    false,
+  )
+})
+
+test('macOS manual Proxifier import keeps TCP and disables fallbacks if a selector is ambiguous', async (t) => {
+  const { button, dialog, calls, state } = await desktopWindow(t, {
+    mac: { interception: true },
+    fresh: true,
+    ruleFile: {
+      client: 'Proxifier',
+      rows: [
+        { skip: 'unresolved', harmless: false },
+        {
+          apps: '/Applications/Example.app/Contents/MacOS/Example',
+          direct: false,
+          protocol: 'tcp',
+          enabled: true,
+        },
+        { apps: '/Applications/WirePilot.app', direct: false, protocol: 'tcp', enabled: true },
+        { skip: 'default', harmless: true },
+      ],
+    },
+  })
+  await button('Приложения').click()
+  await button('Импорт правил').click()
+  await button('Выбрать файл').click()
+  await dialog.getByText(/будут выключены/).waitFor()
+  await dialog.locator('summary').click()
+  await dialog.getByText(/однозначно определить/).waitFor()
+  assert.equal(await dialog.getByRole('checkbox').count(), 1)
+  await button('Добавить · 1').click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(
+    (await state()).rules.map((r) => [r.path, r.protocol, r.enabled]),
+    [['/Applications/Example.app/Contents/MacOS/Example', 'tcp', false]],
+  )
+  assert.deepEqual(await calls(), [])
+})
+
 test('macOS application rules use exact app or Unix paths and never send Windows selectors', async (t) => {
   const { page, button, dialog, state, calls, activate, toggle } = await desktopWindow(t, {
     mac: { interception: true },
   })
   await activate()
   await button('Приложения').click()
-  assert.equal(await button('Импорт правил').count(), 0)
+  assert.ok(await button('Импорт правил').isEnabled())
   await button('Добавить приложение').click()
   assert.equal(await button('Имя EXE').count(), 0)
   assert.equal(await button('Подстрока').count(), 0)
@@ -1578,27 +1678,17 @@ test('live source edits discard rejected copies and keep a confirmed replacement
 })
 
 test('live rule import keeps the preview on rejection and confirms the full updated list on retry', async (t) => {
-  const { page, button, dialog, calls, state, activate } = await desktopWindow(t)
+  const { page, button, dialog, calls, state, activate } = await desktopWindow(t, {
+    ruleFile: {
+      client: 'ProxyBridge',
+      rows: [{ apps: 'imported.exe', enabled: true, direct: false, protocol: 'tcp' }],
+    },
+  })
   await activate()
   const plan = await state()
   await button('Приложения').click()
   await button('Импорт правил').click()
-  await dialog.getByLabel('Файл правил').setInputFiles({
-    name: 'rules.json',
-    mimeType: 'application/json',
-    buffer: Buffer.from(
-      JSON.stringify([
-        {
-          action: 'PROXY',
-          processNames: 'imported.exe',
-          protocol: 'TCP',
-          targetHosts: '*',
-          targetPorts: '*',
-          enabled: true,
-        },
-      ]),
-    ),
-  })
+  await button('Выбрать файл').click()
   await page.evaluate(() => (window.pending.sync_rules = 'rules_rolled_back'))
   await button('Добавить · 1').click()
   await dialog

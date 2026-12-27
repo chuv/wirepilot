@@ -38,6 +38,11 @@
   background: transparent;
   color: var(--quiet);
 }
+.detected-rules button span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .detected-rules small {
   margin-top: 3px;
 }
