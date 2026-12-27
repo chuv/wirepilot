@@ -4,7 +4,6 @@ use super::*;
 use std::path::Path;
 #[cfg_attr(target_os = "macos", path = "live/mac_bundle.rs")]
 mod bundle;
-#[cfg(windows)]
 mod datagrams;
 #[cfg(windows)]
 mod firewall;
@@ -910,7 +909,6 @@ impl Session {
             log("stop", Some("stop_failed"), None, None);
         }
         // Sample counters on transition/status only; no packet logs.
-        #[cfg(windows)]
         if matches!(op.as_str(), "status" | "replace" | "release" | "quit") {
             let [sent, received, refused, open_failed, dropped] = datagrams::take_counts();
             if sent > 0 || received > 0 || refused > 0 || open_failed > 0 || dropped > 0 {

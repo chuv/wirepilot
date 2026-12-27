@@ -1,4 +1,4 @@
-//! Loopback TCP ownership at a point in time. Keep the manager and its
+//! Loopback socket ownership at a point in time. Keep the manager and its
 //! worker alive while consulting these snapshots.
 use std::ffi::OsStr;
 use std::io;
@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 unsafe extern "C" {
     fn wp_owns_tcp(pid: i32, port: u16, peer: u16) -> i32;
+    fn wp_owns_udp(pid: i32, port: u16) -> i32;
+    fn wp_extension_udp(port: u16, relay: u16) -> i32;
     fn proc_pidpath(pid: i32, buffer: *mut u8, size: u32) -> i32;
     fn wp_user_pids(pids: *mut i32, bytes: i32) -> i32;
     fn wp_user_start(pid: i32) -> u64;
@@ -52,12 +54,29 @@ pub fn image_path(pid: u32) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn owns(pid: u32, port: u16, peer: u16) -> io::Result<bool> {
+enum Socket {
+    Listener,
+    Connection(u16),
+    Udp,
+}
+
+fn owns(pid: u32, port: u16, socket: Socket) -> io::Result<bool> {
     if pid == 0 || pid > i32::MAX as u32 || port == 0 {
         return Ok(false);
     }
-    // SAFETY: the C adapter takes only scalars and retains no references.
-    match unsafe { wp_owns_tcp(pid as i32, port, peer) } {
+    // SAFETY: the C adapters take only scalars and retain no references.
+    let result = unsafe {
+        match socket {
+            Socket::Listener => wp_owns_tcp(pid as i32, port, 0),
+            Socket::Connection(peer) => wp_owns_tcp(pid as i32, port, peer),
+            Socket::Udp => wp_owns_udp(pid as i32, port),
+        }
+    };
+    socket_match(result)
+}
+
+fn socket_match(result: i32) -> io::Result<bool> {
+    match result {
         0 => Ok(false),
         1 => Ok(true),
         code => Err(io::Error::from_raw_os_error(-code)),
@@ -66,7 +85,23 @@ fn owns(pid: u32, port: u16, peer: u16) -> io::Result<bool> {
 
 /// Require a TCP listener on exactly 127.0.0.1, never a wildcard.
 pub fn owns_listener(pid: u32, port: u16) -> io::Result<bool> {
-    owns(pid, port, 0)
+    owns(pid, port, Socket::Listener)
+}
+
+/// Require an unconnected IPv4 UDP relay bound to exactly 127.0.0.1.
+pub fn owns_udp(pid: u32, port: u16) -> io::Result<bool> {
+    owns(pid, port, Socket::Udp)
+}
+
+/// Confirm a root-owned UDP peer on 127.0.0.1 connected to our relay.
+/// This supplements the authenticated control channel. It cannot identify
+/// the extension by itself.
+pub fn extension_udp(port: u16, relay: u16) -> io::Result<bool> {
+    if port == 0 || relay == 0 || port == relay {
+        return Ok(false);
+    }
+    // SAFETY: the C adapter takes two host-order ports and returns a scalar.
+    socket_match(unsafe { wp_extension_udp(port, relay) })
 }
 
 /// Require the accepted side of the loopback connection before sending
@@ -75,7 +110,7 @@ pub fn owns_connection(pid: u32, port: u16, peer_port: u16) -> io::Result<bool> 
     if peer_port == 0 || port == peer_port {
         return Ok(false);
     }
-    owns(pid, port, peer_port)
+    owns(pid, port, Socket::Connection(peer_port))
 }
 
 #[repr(C)]
@@ -166,6 +201,24 @@ mod tests {
         assert!(!owns_listener(u32::MAX, 12334).unwrap());
         assert!(!owns_connection(1, 12334, 0).unwrap());
         assert!(!owns_connection(1, 12334, 12334).unwrap());
+    }
+
+    #[test]
+    fn udp_requires_a_valid_pid_and_nonzero_port() {
+        assert!(!owns_udp(0, 12334).unwrap());
+        assert!(!owns_udp(i32::MAX as u32 + 1, 12334).unwrap());
+        assert!(!owns_udp(u32::MAX, 12334).unwrap());
+        assert!(!owns_udp(std::process::id(), 0).unwrap());
+    }
+
+    #[test]
+    fn extension_requires_distinct_ports_and_positive_evidence() {
+        assert!(!extension_udp(0, 12334).unwrap());
+        assert!(!extension_udp(12334, 0).unwrap());
+        assert!(!extension_udp(12334, 12334).unwrap());
+        assert!(!socket_match(0).unwrap());
+        assert!(socket_match(1).unwrap());
+        assert_eq!(socket_match(-5).unwrap_err().raw_os_error(), Some(5));
     }
 
     #[test]

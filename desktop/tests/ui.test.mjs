@@ -853,6 +853,8 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   assert.equal(await button('Имя EXE').count(), 0)
   assert.equal(await button('Подстрока').count(), 0)
   await button('Выбрать приложение').click()
+  assert.equal(await button('TCP и UDP').getAttribute('aria-pressed'), 'true')
+  await dialog.getByText(/Провайдер должен поддерживать UDP/).waitFor()
   await button('Добавить правило').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await calls()).at(-1).op, 'publish')
@@ -863,6 +865,8 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   await button('Добавить правило').click()
   await dialog.getByText(/системных компонентов/).waitFor()
   await value.fill('/usr/bin/curl')
+  await button('TCP').click()
+  assert.equal(await dialog.getByText(/Провайдер должен поддерживать UDP/).count(), 0)
   await button('Добавить правило').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await calls()).at(-1).op, 'publish')
@@ -873,14 +877,19 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   await button('Обзор').click()
   await button('Разрешить правила').click()
   assert.match(await dialog.innerText(), /При сбое возможен прямой выход/)
+  assert.match(await dialog.innerText(), /Провайдер должен поддерживать UDP/)
+  assert.match(await dialog.innerText(), /Путь к приложению · TCP и UDP/)
   assert.equal((await calls()).at(-1).op, 'publish')
   await button('Применить правила').click()
-  await page
-    .locator('.link-status')
-    .getByText(/^(Активен|ProxyBridge · TCP\/IPv4)$/)
-    .waitFor()
+  await page.locator('.link-status').getByText('ProxyBridge · TCP и UDP/IPv4').waitFor()
   assert.equal((await calls()).at(-1).op, 'apply')
-  assert.ok((await calls()).at(-1).rules.every((r) => r.protocol === 'tcp' && r.match === 'exact'))
+  assert.deepEqual(
+    (await calls()).at(-1).rules.map((r) => [r.protocol, r.match]),
+    [
+      ['both', 'exact'],
+      ['tcp', 'exact'],
+    ],
+  )
   assert.ok(await button('Добавить приложение').isEnabled())
   await toggle('Правило · Choice.app').click()
   await button('Отмена').click()
@@ -914,6 +923,54 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   await button('Остановить').click()
   assert.equal((await calls()).at(-1).op, 'release')
   assert.ok(await button('Добавить приложение').isEnabled())
+})
+
+test('macOS leaves existing TCP rules intact until edited and keeps UDP out of TCP journal matches', async (t) => {
+  const old = {
+    id: 1,
+    path: '/Applications/Draft.app',
+    match: 'exact',
+    target: 'proxy',
+    protocol: 'tcp',
+    enabled: true,
+  }
+  const { page, button, dialog, state, calls, activate } = await desktopWindow(t, {
+    mac: { interception: true, connections: true },
+    plan: { interceptionEnabled: true, rules: [old] },
+  })
+  await activate()
+  const status = page.locator('.link-status')
+  await status.getByText('ProxyBridge · TCP/IPv4').waitFor()
+  assert.deepEqual((await calls()).at(-1).rules, [old])
+  await button('Изменить правило · Draft.app').click()
+  assert.equal(await button('TCP').getAttribute('aria-pressed'), 'true')
+  await button('UDP').click()
+  await button('Сохранить').click()
+  await button('Продолжить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await status.getByText('ProxyBridge · UDP/IPv4').waitFor()
+  assert.deepEqual((await state()).rules, [{ ...old, protocol: 'udp' }])
+  assert.deepEqual(
+    (await calls()).slice(-2).map((c) => c.op),
+    ['release', 'apply'],
+  )
+  await page.reload()
+  await activate()
+  await status.getByText('ProxyBridge · UDP/IPv4').waitFor()
+  assert.deepEqual((await calls()).at(-1).rules, [{ ...old, protocol: 'udp' }])
+  await button('Журнал').click()
+  await page.locator('.conn-rule').getByText('Нет правила').waitFor()
+  await button('Изменить правило · Draft.app').click()
+  assert.equal(await button('UDP').getAttribute('aria-pressed'), 'true')
+  await button('TCP и UDP').click()
+  await button('Сохранить').click()
+  await button('Продолжить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await page
+    .locator('.conn-rule')
+    .getByText(/Перехват/)
+    .waitFor()
+  assert.deepEqual((await calls()).at(-1).rules, [{ ...old, protocol: 'both' }])
 })
 
 test('macOS overlapping status checks cannot dismiss the Cisco import or race certificate selection', async (t) => {

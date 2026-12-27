@@ -57,7 +57,8 @@ fn reservation() -> Result<TcpListener> {
 
 // Keep the helper's narrow IPC independent of arbitrary saved CLI profiles.
 // Validate the parsed data and reserialize so duplicate fields cannot be
-// interpreted differently by Foundation.
+// interpreted differently by Foundation. One authenticated SOCKS5 listener
+// handles both transports. ProxyBridge would send UDP direct with HTTP.
 fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize)> {
     let doc: Value = serde_json::from_slice(data).map_err(|_| "pb_json")?;
     let rules = doc["proxyRules"].as_array().ok_or("pb_shape")?;
@@ -71,7 +72,7 @@ fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize)> {
             != json!({
                 "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot",
                 "proxyConfigs":[{"id":"wirepilot","name":"WirePilot","host":"127.0.0.1",
-                    "port":port,"type":"http","sendDomain":false,"username":"wp","password":password}],
+                    "port":port,"type":"socks5","sendDomain":false,"username":"wp","password":password}],
                 "proxyRules":rules
             })
     {
@@ -94,7 +95,7 @@ fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize)> {
             || !rule["enabled"].is_boolean()
             || rule["includeLocalhost"] != false
             || rule["targetPorts"] != "1-52;54-136;139-852;854-5352;5354;5356-65535"
-            || rule["protocol"] != "TCP"
+            || !matches!(rule["protocol"].as_str(), Some("TCP" | "UDP" | "BOTH"))
             || rule.as_object().is_none_or(|m| m.len() != 7)
         {
             return Err("pb_rule");
@@ -322,13 +323,32 @@ mod tests {
         json!({
             "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot",
             "proxyConfigs":[{"id":"wirepilot","name":"WirePilot","host":"127.0.0.1",
-                "port":42222,"type":"http","sendDomain":false,"username":"wp","password":"a".repeat(32)}],
+                "port":42222,"type":"socks5","sendDomain":false,"username":"wp","password":"a".repeat(32)}],
             "proxyRules":[{
                 "processNames":"/Applications/Example.app/*","targetHosts":"20.0.0.1-20.0.0.255",
                 "targetPorts":"1-52;54-136;139-852;854-5352;5354;5356-65535",
                 "protocol":"TCP","action":"wirepilot","enabled":true,"includeLocalhost":false
             }]
         })
+    }
+
+    #[test]
+    fn relay_preserves_one_ordered_rule_per_application_across_transports() {
+        let mut doc = document();
+        let mut direct = doc["proxyRules"][0].clone();
+        direct["processNames"] = json!("/usr/bin/true");
+        direct["protocol"] = json!("UDP");
+        direct["action"] = json!("DIRECT");
+        let mut both = doc["proxyRules"][0].clone();
+        both["processNames"] = json!("/Applications/Another.app/*");
+        both["protocol"] = json!("BOTH");
+        doc["proxyRules"]
+            .as_array_mut()
+            .unwrap()
+            .extend([direct, both]);
+        let (body, count) = profile(&serde_json::to_vec(&doc).unwrap(), 42222).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), doc);
     }
 
     #[test]
@@ -342,10 +362,33 @@ mod tests {
             ("/proxyConfigs/0/sendDomain", json!(true)),
             ("/proxyRules/0/processNames", json!("*")),
             ("/proxyRules/0/targetHosts", json!("*")),
-            ("/proxyRules/0/protocol", json!("BOTH")),
+            ("/proxyRules/0/protocol", json!("ALL")),
+            ("/proxyRules/0/protocol", json!("udp")),
+            ("/proxyRules/0/protocol", Value::Null),
             ("/proxyRules/0/includeLocalhost", json!(true)),
         ] {
             let mut bad = document();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(profile(&serde_json::to_vec(&bad).unwrap(), 42222).is_err());
+        }
+    }
+
+    #[test]
+    fn udp_requires_the_authenticated_private_socks_proxy_and_restricted_rules() {
+        let mut doc = document();
+        doc["proxyRules"][0]["protocol"] = json!("UDP");
+        assert!(profile(&serde_json::to_vec(&doc).unwrap(), 42222).is_ok());
+        for (pointer, value) in [
+            ("/proxyConfigs/0/type", json!("http")),
+            ("/proxyConfigs/0/username", json!("")),
+            ("/proxyConfigs/0/password", Value::Null),
+            ("/proxyConfigs/0/port", json!(42223)),
+            ("/proxyRules/0/action", json!("unknown")),
+            ("/proxyRules/0/processNames", json!("*")),
+            ("/proxyRules/0/targetPorts", json!("*")),
+            ("/proxyRules/0/targetHosts", json!("*")),
+        ] {
+            let mut bad = doc.clone();
             *bad.pointer_mut(pointer).unwrap() = value;
             assert!(profile(&serde_json::to_vec(&bad).unwrap(), 42222).is_err());
         }

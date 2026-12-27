@@ -22,7 +22,7 @@ Verify the download before running it. Neither installer has an OS publisher sig
 |---|---|---|
 | Installer filename ends in | `-windows-x64.exe` | `-macos-arm64.pkg` |
 | First launch | Approve the administrator prompt for setup, then open WirePilot from the Start menu. | Install the app and VPN helper together, then open `/Applications/WirePilot.app`. |
-| Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | The full installer includes ProxyBridge 4.3.0 for TCP over IPv4. Approve its network extension and network configuration when prompted. |
+| Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | The full installer includes ProxyBridge 4.3.0 for TCP and UDP over IPv4. Approve its network extension and network configuration when prompted. |
 | OpenConnect | Uses a client certificate from the current user’s certificate store. | Uses a client certificate in Keychain. Always update the app and its matching helper together. |
 
 Since 0.7.5 the Mac installer adds the original signed `/Applications/ProxyBridge.app` only if that path is free. Quit a running copy before enabling per-app rules. WirePilot starts it when needed. See [existing installations](docs/releases.md#proxybridge-on-macos) if your copy is incompatible.
@@ -47,9 +47,13 @@ On macOS, reopen WirePilot from Applications. Keychain may ask for your login pa
 
 ### Routing limits
 
-WirePilot cannot guarantee that all direct traffic is blocked. IPv6, DNS, local networks, existing sockets, and process failures can all affect which route a connection takes. On macOS, interception does not cover UDP. On Windows, WirePilot creates temporary firewall rules for TCP port 34010 and UDP port 34011. Connecting to a VPN can change system routes and DNS settings.
+WirePilot cannot guarantee that all direct traffic is blocked. IPv6, DNS, local networks, existing sockets, and process failures can all affect which route a connection takes. On Windows, WirePilot creates temporary firewall rules for TCP port 34010 and UDP port 34011. Connecting to a VPN can change system routes and DNS settings.
 
-The connection log shows connections and matching rules. Verify the actual network path independently.
+On macOS, choose **TCP and UDP**, **TCP** or **UDP** when editing an application rule. New rules cover both protocols. Existing TCP rules keep their original scope. UDP requires a provider that can relay datagrams. A successful HTTPS check only tests TCP.
+
+[ProxyBridge selects a UDP flow by process](https://github.com/InterceptSuite/ProxyBridge/blob/v4.3.0_Macos/MacOS/ProxyBridge/extension/AppProxyProvider.swift#L981-L1046) before it knows the destination. WirePilot checks each intercepted datagram and forwards only public IPv4 destinations using the default route. It drops intercepted packets for IPv6, local networks, explicit routes and reserved services such as DNS. If an app needs direct UDP to a local or work network, choose **TCP** for that app. A **Direct** rule keeps the matching traffic on the system route.
+
+The connection log shows TCP connections and matching rules. Verify the actual network path independently.
 
 ## Data and network requests
 

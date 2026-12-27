@@ -2,6 +2,7 @@
 //! One client TCP control connection owns one loopback datagram endpoint.
 //! Only the upstream association is replaced when the active provider changes.
 use super::Listener;
+#[cfg(windows)]
 use crate::session::windows;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -11,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
+#[cfg(windows)]
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_TCP_STATE_ESTAB, MIB_TCPROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
@@ -50,6 +52,7 @@ fn loopback(addr: SocketAddr) -> io::Result<SocketAddrV4> {
     }
 }
 
+#[cfg(windows)]
 fn owner(rows: &[MIB_TCPROW_OWNER_PID], peer: SocketAddrV4, local: SocketAddrV4) -> Option<u32> {
     // Inspect the reverse half of the established loopback pair, not just
     // the listener. A PID change between checking and connecting must fail.
@@ -64,6 +67,7 @@ fn owner(rows: &[MIB_TCPROW_OWNER_PID], peer: SocketAddrV4, local: SocketAddrV4)
     (pid != 0 && matched.next().is_none()).then_some(pid)
 }
 
+#[cfg(windows)]
 fn udp_owned(rows: &[MIB_UDPROW_OWNER_PID], port: u16, pid: u32) -> bool {
     if pid == 0 || port == 0 {
         return false;
@@ -82,6 +86,7 @@ fn udp_owned(rows: &[MIB_UDPROW_OWNER_PID], port: u16, pid: u32) -> bool {
     found
 }
 
+#[cfg(windows)]
 pub(super) async fn peer_pid(stream: &TcpStream) -> io::Result<u32> {
     let peer = loopback(stream.peer_addr()?)?;
     let local = loopback(stream.local_addr()?)?;
@@ -118,10 +123,26 @@ async fn expect(reader: &mut (impl AsyncRead + Unpin), want: &[u8]) -> io::Resul
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 async fn negotiate_client(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
     expect(stream, &HELLO).await?;
     stream.write_all(&ACCEPT).await?;
     expect(stream, &ASSOCIATE).await
+}
+
+// The private extension already authenticated. Negotiate a separate
+// connection to the verified worker without exposing the session marker.
+#[cfg(target_os = "macos")]
+pub(super) async fn connect_tcp(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    request: [u8; 10],
+) -> io::Result<()> {
+    timeout(HANDSHAKE, async {
+        stream.write_all(&HELLO).await?;
+        expect(stream, &ACCEPT).await?;
+        stream.write_all(&request).await
+    })
+    .await?
 }
 
 async fn negotiate_backend(
@@ -135,6 +156,7 @@ async fn negotiate_backend(
     endpoint(reply)
 }
 
+#[cfg(windows)]
 async fn relay_pid(stream: &TcpStream) -> io::Result<u32> {
     // At startup these two tables need not become visible in the same tick.
     // ProxyBridge binds UDP/34011 before opening the first TCP association.
@@ -155,15 +177,22 @@ async fn relay_pid(stream: &TcpStream) -> io::Result<u32> {
     Err(denied())
 }
 
-async fn accept(stream: &mut TcpStream) -> io::Result<(UdpSocket, u32)> {
+async fn accept(stream: &mut TcpStream) -> io::Result<Frontend> {
+    #[cfg(windows)]
     let pid = relay_pid(stream).await?;
-    // The client source port is allocated only after our reply.
+    // The Mac caller already verified the authenticated UDP ASSOCIATE.
+    #[cfg(windows)]
     negotiate_client(stream).await?;
-    let socket = UdpSocket::bind((LOCAL, 0)).await?;
+    let data = UdpSocket::bind((LOCAL, 0)).await?;
     stream
-        .write_all(&success(socket.local_addr()?.port()))
+        .write_all(&success(data.local_addr()?.port()))
         .await?;
-    Ok((socket, pid))
+    Ok(Frontend {
+        data,
+        #[cfg(windows)]
+        pid,
+        client: None,
+    })
 }
 
 struct Backend {
@@ -173,18 +202,23 @@ struct Backend {
 }
 
 async fn connect(target: Listener) -> io::Result<Backend> {
+    #[cfg(windows)]
     if !tokio::task::spawn_blocking(move || windows::owns_listener(target.pid, target.port))
         .await??
     {
         return Err(denied());
     }
-    let mut control = TcpStream::connect((LOCAL, target.port)).await?;
-    if peer_pid(&control).await? != target.pid {
-        return Err(denied());
-    }
+    let mut control = super::public::worker(target).await?;
     let address = negotiate_backend(&mut control).await?;
     if !tokio::task::spawn_blocking(move || {
-        windows::udp_rows().is_ok_and(|r| udp_owned(&r, address.port(), target.pid))
+        #[cfg(windows)]
+        {
+            windows::udp_rows().is_ok_and(|r| udp_owned(&r, address.port(), target.pid))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            super::sockets::owns_udp(target.pid, address.port()).unwrap_or(false)
+        }
     })
     .await?
     {
@@ -230,6 +264,7 @@ fn current_io<T>(
 
 struct Frontend {
     data: UdpSocket,
+    #[cfg(windows)]
     pid: u32,
     client: Option<SocketAddrV4>,
 }
@@ -277,14 +312,16 @@ impl Frontend {
                 }
                 continue;
             };
-            // Snapshot both owners together. Offload the OS table call to
-            // keep other SOCKS sessions responsive on the single-thread RT.
+            // Offload socket ownership checks to keep other associations
+            // responsive on the single-thread runtime.
+            #[cfg(windows)]
             let pid = self.pid;
             if outbound {
                 backend.writable().await?
             } else {
                 self.data.writable().await?
             }
+            #[cfg(windows)]
             let verified = tokio::task::spawn_blocking(move || {
                 windows::udp_rows().is_ok_and(|rows| {
                     udp_owned(&rows, client.port(), pid)
@@ -292,15 +329,34 @@ impl Frontend {
                 })
             })
             .await?;
+            #[cfg(target_os = "macos")]
+            let verified = {
+                let first = self.client.is_none();
+                let relay = self.data.local_addr()?.port();
+                tokio::task::spawn_blocking(move || {
+                    super::sockets::owns_udp(expected.pid, dst.port()).unwrap_or(false)
+                        && (!first
+                            || super::sockets::extension_udp(client.port(), relay).unwrap_or(false))
+                })
+                .await?
+            };
             if !verified {
                 REFUSED.fetch_add(1, Relaxed);
                 continue;
             }
             // The first valid, owner-checked client endpoint remains pinned
             // across provider switches. Neither endpoint comes from IPC.
+            #[cfg(target_os = "macos")]
+            if self.client.is_none() {
+                // A fresh loopback socket belongs to just this authenticated
+                // control channel. Have the kernel reject other senders too.
+                self.data.connect(client).await?;
+            }
             self.client = Some(client);
+            #[cfg(target_os = "macos")]
+            let mut verified_ip = None;
             // Bound work per direction even for a continuous video stream.
-            // One fresh table snapshot covers only this non-blocking batch.
+            // A change of destination must trigger a new route check.
             for index in 0..32 {
                 if index > 0 {
                     let Some((next, _)) = self.packet(epoch, expected, backend, outbound, buf)?
@@ -309,11 +365,36 @@ impl Frontend {
                     };
                     size = next;
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    // The extension only knows the process when a UDP flow
+                    // opens. Each datagram can have a different destination.
+                    let Some(ip) = super::mac_relay::destination(&buf[3..size]) else {
+                        DROPPED.fetch_add(1, Relaxed);
+                        continue;
+                    };
+                    if verified_ip != Some(ip) {
+                        if !tokio::task::spawn_blocking(move || super::mac_relay::default_route(ip))
+                            .await?
+                        {
+                            DROPPED.fetch_add(1, Relaxed);
+                            continue;
+                        }
+                        verified_ip = Some(ip);
+                    }
+                }
                 let sent = current_io(epoch, Some(expected), || {
                     if outbound {
                         backend.try_send(&buf[..size])
                     } else {
-                        self.data.try_send_to(&buf[..size], SocketAddr::V4(client))
+                        #[cfg(windows)]
+                        {
+                            self.data.try_send_to(&buf[..size], SocketAddr::V4(client))
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.data.try_send(&buf[..size])
+                        }
                     }
                 })?;
                 let counter = match (sent == Some(size), outbound) {
@@ -351,13 +432,8 @@ async fn step<T>(
 }
 
 pub(super) async fn serve(mut client: TcpStream, mut target: Target) {
-    let Ok(Ok((data, pid))) = timeout(HANDSHAKE, accept(&mut client)).await else {
+    let Ok(Ok(mut front)) = timeout(HANDSHAKE, accept(&mut client)).await else {
         return;
-    };
-    let mut front = Frontend {
-        data,
-        pid,
-        client: None,
     };
     let mut buf = vec![0; BUFFER];
     // Hold the retired local UDP port until we have bound a different port
@@ -439,6 +515,7 @@ pub(super) async fn serve(mut client: TcpStream, mut target: Target) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use windows_sys::Win32::NetworkManagement::IpHelper::MIB_TCP_STATE_TIME_WAIT;
 
     #[test]
@@ -484,6 +561,33 @@ mod tests {
                     step(&mut other, &mut rx, pending::<()>()).await,
                     Step::Closed
                 );
+            });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_worker_sees_only_a_fresh_greeting_and_the_numeric_connect() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (mut client, mut worker) = tokio::io::duplex(1);
+                let req = [5, 1, 0, 1, 20, 10, 0, 1, 1, 187];
+                let (result, ()) = tokio::join!(connect_tcp(&mut client, req), async {
+                    expect(&mut worker, &HELLO).await.unwrap();
+                    worker.write_all(&ACCEPT).await.unwrap();
+                    expect(&mut worker, &req).await.unwrap();
+                });
+                result.unwrap();
+
+                let (mut client, mut worker) = tokio::io::duplex(32);
+                worker.write_all(&[5, 2]).await.unwrap();
+                assert!(connect_tcp(&mut client, req).await.is_err());
+                client.shutdown().await.unwrap();
+                let mut sent = Vec::new();
+                worker.read_to_end(&mut sent).await.unwrap();
+                assert_eq!(sent, HELLO);
             });
     }
 
@@ -555,6 +659,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn verify_both_sides_of_the_tcp_pair_and_all_udp_bindings() {
         let peer = SocketAddrV4::new(LOCAL, 52000);

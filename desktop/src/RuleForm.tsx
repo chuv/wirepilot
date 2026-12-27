@@ -10,9 +10,11 @@ import {
   filterApps,
   firstRule,
   matches,
+  MAC_UDP_HINT,
   nextId,
   relatedApps,
   ruleError,
+  ruleProtocols,
   pathError,
   type Application,
   type Match,
@@ -56,7 +58,7 @@ export function RuleForm({
   const [chosen, setChosen] = useState(!!(item || seed) && input === 'exact')
   const [target, setTarget] = useState<TargetKind>(item?.target ?? 'proxy')
   const [enabled, setEnabled] = useState(item?.enabled ?? true)
-  const [tcpOnly, setTcpOnly] = useState(p.mac || item?.protocol === 'tcp')
+  const [protocol, setProtocol] = useState<Rule['protocol']>(item?.protocol ?? (p.mac ? 'both' : undefined))
   const [query, search] = useState('')
   const [apps, setApps] = useState<Application[]>()
   const [error, setError] = useState('')
@@ -71,7 +73,7 @@ export function RuleForm({
     enabled,
     target,
     match,
-    ...(tcpOnly ? { protocol: 'tcp' } : {}),
+    ...(protocol ? { protocol } : {}),
   }
   const current = application(path)
   const pattern = match !== 'exact'
@@ -129,7 +131,7 @@ export function RuleForm({
   const preview = pattern && !valid ? rows.filter((a) => matches(draft, a.path)) : []
   const shadow =
     path && !pattern
-      ? firstRule(c.rules.slice(0, item ? c.rules.indexOf(item) : c.rules.length), path)
+      ? firstRule(c.rules.slice(0, item ? c.rules.indexOf(item) : c.rules.length), path, protocol ?? 'both')
       : undefined
 
   function set(value: string) {
@@ -401,18 +403,36 @@ export function RuleForm({
           </small>
         )}
         <div className="field">
-          Выход {tcpOnly && !p.desktop ? ' · только TCP' : ''}
+          Выход {protocol === 'tcp' && !p.desktop ? ' · только TCP' : ''}
           <Target value={target} onChange={setTarget} />
           {target === 'proxy' && !p.current && <small>Провайдера можно добавить после сохранения.</small>}
         </div>
+        {p.mac && (
+          <div className="field">
+            Протокол по IPv4
+            <div className="tabs" role="group" aria-label="Протокол">
+              {(['both', 'tcp', 'udp'] as const).map((value) => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={protocol === value}
+                  onClick={() => setProtocol(value)}
+                >
+                  {ruleProtocols[value]}
+                </button>
+              ))}
+            </div>
+            {target === 'proxy' && protocol !== 'tcp' && <small className="warn">{MAC_UDP_HINT}</small>}
+          </div>
+        )}
         <div className="option">
           Правило включено
           <Switch value={enabled} label="Включить правило" toggle={() => setEnabled(!enabled)} />
         </div>
         {p.mac && (
           <small>
-            Только TCP по IPv4. Путь к .app охватывает все программы внутри приложения. Для одного процесса
-            укажи путь к исполняемому файлу.
+            Путь к .app охватывает все программы внутри приложения. Для одного процесса укажи путь к
+            исполняемому файлу.
           </small>
         )}
         {p.desktop && !p.mac && (
@@ -421,7 +441,11 @@ export function RuleForm({
               <span>
                 Только TCP<small>Выключи, чтобы включить и UDP.</small>
               </span>
-              <Switch label="Только TCP" value={tcpOnly} toggle={() => setTcpOnly(!tcpOnly)} />
+              <Switch
+                label="Только TCP"
+                value={protocol === 'tcp'}
+                toggle={() => setProtocol(protocol === 'tcp' ? undefined : 'tcp')}
+              />
             </div>
             {p.interceptionEnabled && enabled && target === 'proxy' && (
               <small>

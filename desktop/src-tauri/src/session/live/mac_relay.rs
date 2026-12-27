@@ -2,11 +2,11 @@
 //! in-memory profile is used. It has no live editing or fail-closed guard.
 //! https://github.com/InterceptSuite/ProxyBridge/tree/v4.3.0_Macos/MacOS/ProxyBridge
 use super::*;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::{BufRead, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Mutex;
+use std::sync::LazyLock;
+use tokio::sync::watch;
 
 const APP: &str = "/Applications/ProxyBridge.app";
 const CLI: &str = "/Applications/ProxyBridge.app/Contents/MacOS/ProxyBridge";
@@ -73,10 +73,12 @@ fn conflict() -> bool {
 enum Selector {
     Exact,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all(deserialize = "lowercase", serialize = "UPPERCASE"))]
 enum Transport {
     Tcp,
+    Udp,
+    Both,
 }
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -91,8 +93,7 @@ pub(super) struct Input {
     path: String,
     #[serde(rename = "match")]
     _selector: Selector,
-    #[serde(rename = "protocol")]
-    _protocol: Transport,
+    protocol: Transport,
     target: Target,
     enabled: bool,
 }
@@ -250,7 +251,8 @@ fn profile(
         }
         let proxy = input.target == Target::Proxy;
         saved.push(json!({
-            "processNames":path,"targetHosts":hosts,"targetPorts":PORTS,"protocol":"TCP",
+            "processNames":path,"targetHosts":hosts,"targetPorts":PORTS,
+            "protocol":input.protocol,
             "action":if proxy {"wirepilot"} else {"DIRECT"},"enabled":input.enabled,"includeLocalhost":false
         }));
         let mut row = json!({"id":input.id,"enabled":input.enabled});
@@ -262,7 +264,7 @@ fn profile(
     let body = serde_json::to_vec(&json!({
         "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot",
         "proxyConfigs":[{"id":"wirepilot","name":"WirePilot","host":"127.0.0.1",
-            "port":port,"type":"http","sendDomain":false,"username":"wp","password":password}],
+            "port":port,"type":"socks5","sendDomain":false,"username":"wp","password":password}],
         "proxyRules":saved
     }))
     .map_err(|_| "invalid_rule")?;
@@ -272,102 +274,127 @@ fn profile(
     Ok((body, applied))
 }
 
-fn address(bytes: &[u8]) -> Option<Ipv4Addr> {
-    let header = std::str::from_utf8(bytes).ok()?;
-    let target: SocketAddrV4 = header
-        .strip_prefix("CONNECT ")?
-        .split_once(' ')?
-        .0
-        .parse()
-        .ok()?;
-    let ip = *target.ip();
-    if !public_ip(ip.into())
-        || matches!(ip.octets(), [192, 88, 99, _])
-        || matches!(target.port(), 0 | 53 | 137 | 138 | 853 | 5353 | 5355)
-        || header != format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")
-    {
+// The extension selects a UDP rule before it knows the destination. Never
+// rely on the CLI's host/port filters alone, even for a connected UDP flow.
+pub(super) fn destination(frame: &[u8]) -> Option<Ipv4Addr> {
+    let &[1, a, b, c, d, hi, lo, ..] = frame else {
         return None;
-    }
-    Some(ip)
+    };
+    let ip = Ipv4Addr::new(a, b, c, d);
+    let port = u16::from_be_bytes([hi, lo]);
+    (public_ip(ip.into())
+        && !matches!(ip.octets(), [192, 88, 99, _])
+        && !matches!(port, 0 | 53 | 137 | 138 | 853 | 5353 | 5355))
+    .then_some(ip)
 }
 
-// The signed extension accepts one controller per user. Only that CLI
-// receives a fresh marker via stdin. The private listener must never serve
-// as a second unauthenticated public port, even when interception is off.
+pub(super) fn default_route(ip: Ipv4Addr) -> bool {
+    // SAFETY: one host-order scalar. The query never mutates routes.
+    matches!(unsafe { wp_default_route(u32::from(ip)) }, 1 | 2)
+}
+
+// Only the signed CLI receives this per-session marker via stdin. A watch
+// change also cancels old UDP associations if the CLI exits or rules change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Permit {
     port: u16,
     digest: [u8; 32],
+    tcp: bool,
+    udp: bool,
 }
-static PRIVATE: Mutex<Option<Permit>> = Mutex::new(None);
+static PRIVATE: LazyLock<watch::Sender<Option<Permit>>> = LazyLock::new(|| watch::channel(None).0);
 
 impl Permit {
-    fn new(port: u16, password: &str) -> Self {
-        let token = STANDARD.encode(format!("wp:{password}"));
+    fn new(port: u16, password: &str, rules: &[Input]) -> Self {
+        let proxy = |r: &Input| r.enabled && r.target == Target::Proxy;
         Self {
             port,
-            digest: Sha256::digest(token).into(),
+            digest: Sha256::digest(password.as_bytes()).into(),
+            tcp: rules
+                .iter()
+                .any(|r| proxy(r) && r.protocol != Transport::Udp),
+            udp: rules
+                .iter()
+                .any(|r| proxy(r) && r.protocol != Transport::Tcp),
         }
     }
 
     fn revoke(&self) {
-        if let Ok(mut active) = PRIVATE.lock()
-            && active.as_ref() == Some(self)
-        {
+        PRIVATE.send_if_modified(|active| {
+            if *active != Some(*self) {
+                return false;
+            }
             *active = None;
-        }
-    }
-
-    fn strip(&self, bytes: &[u8]) -> Option<(Ipv4Addr, String)> {
-        let header = std::str::from_utf8(bytes).ok()?.strip_suffix("\r\n\r\n")?;
-        let (plain, token) = header.split_once("\r\nProxy-Authorization: Basic ")?;
-        let digest: [u8; 32] = Sha256::digest(token).into();
-        if digest != self.digest {
-            return None;
-        }
-        let request = format!("{plain}\r\n\r\n");
-        Some((address(request.as_bytes())?, request))
+            true
+        });
     }
 }
 
-// The pinned CLI waits for a successful CONNECT response before writing
-// any application data. Reject oversized headers and unsolicited payloads.
+#[derive(Debug, PartialEq, Eq)]
+enum Request {
+    Tcp([u8; 10]),
+    Udp,
+}
+
+// The pinned extension offers both methods. Always require RFC 1929,
+// including for UDP ASSOCIATE. Never pass the password on to the worker.
 async fn handshake(
-    client: &mut (impl tokio::io::AsyncRead + Unpin),
+    client: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     permit: Permit,
-) -> Option<(Ipv4Addr, String)> {
-    use tokio::io::AsyncReadExt;
-    let mut head = [0; 256];
-    let mut used = 0;
-    while used < head.len() {
-        let n = client.read(&mut head[used..]).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        used += n;
-        if head[..used].windows(4).any(|s| s == b"\r\n\r\n") {
-            return permit.strip(&head[..used]);
-        }
+) -> Option<Request> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut greeting = [0; 4];
+    client.read_exact(&mut greeting).await.ok()?;
+    if greeting != [5, 2, 0, 2] {
+        return None;
     }
-    None
+    client.write_all(&[5, 2]).await.ok()?;
+    let mut auth = [0; 37];
+    client.read_exact(&mut auth).await.ok()?;
+    if auth[..5] != [1, 2, b'w', b'p', 32]
+        || <[u8; 32]>::from(Sha256::digest(&auth[5..])) != permit.digest
+    {
+        return None;
+    }
+    client.write_all(&[1, 0]).await.ok()?;
+    let mut req = [0; 10];
+    client.read_exact(&mut req).await.ok()?;
+    match req {
+        [5, 1, 0, 1, ..] if permit.tcp => Some(Request::Tcp(req)),
+        [5, 3, 0, 1, 0, 0, 0, 0, 0, 0] if permit.udp => Some(Request::Udp),
+        _ => None,
+    }
 }
 
-pub(super) async fn admit(client: &mut tokio::net::TcpStream) -> Option<String> {
-    let permit = (*PRIVATE.lock().ok()?)?;
+pub(super) async fn admit(
+    mut client: tokio::net::TcpStream,
+    target: watch::Receiver<Option<Listener>>,
+) -> Option<(tokio::net::TcpStream, [u8; 10])> {
+    let mut lease = PRIVATE.subscribe();
+    let permit = (*lease.borrow())?;
     if client.local_addr().ok()?.port() != permit.port {
         return None;
     }
-    let (ip, request) = tokio::time::timeout(Duration::from_secs(2), handshake(client, permit))
+    let request = tokio::time::timeout(Duration::from_secs(2), handshake(&mut client, permit))
         .await
         .ok()??;
-    // SAFETY: one host-order scalar. The query never mutates routes.
-    let kind = tokio::task::spawn_blocking(move || unsafe { wp_default_route(u32::from(ip)) })
-        .await
-        .ok()?;
-    if !matches!(kind, 1 | 2) || *PRIVATE.lock().ok()? != Some(permit) {
-        return None;
+    match request {
+        Request::Udp => {
+            tokio::select! {
+                biased;
+                _ = lease.changed() => (),
+                _ = super::datagrams::serve(client, target) => (),
+            }
+            None
+        }
+        Request::Tcp(req) => {
+            let ip = destination(&req[3..])?;
+            let allowed = tokio::task::spawn_blocking(move || default_route(ip))
+                .await
+                .ok()?;
+            (allowed && !lease.has_changed().ok()?).then_some((client, req))
+        }
     }
-    Some(request)
 }
 
 // Only the pinned supervisor's bounded, fixed-format messages cross
@@ -454,12 +481,14 @@ impl Relay {
             worker: 0,
         };
         let output = relay.child.stdout.take().ok_or("pipe_failed")?;
-        {
-            let mut active = PRIVATE.lock().map_err(|_| UNAVAILABLE)?;
+        if !PRIVATE.send_if_modified(|active| {
             if active.is_some() {
-                return Err("bridge_active");
+                return false;
             }
             *active = Some(permit);
+            true
+        }) {
+            return Err("bridge_active");
         }
         thread::Builder::new()
             .spawn(move || {
@@ -488,7 +517,7 @@ impl Relay {
     pub(super) fn checked(&mut self, _: Value, binding: Binding) -> Result<Value> {
         if self.listener != binding.listener
             || self.worker == 0
-            || *PRIVATE.lock().map_err(|_| UNAVAILABLE)? != Some(self.permit)
+            || *PRIVATE.borrow() != Some(self.permit)
             || self
                 .child
                 .try_wait()
@@ -566,7 +595,7 @@ impl Session {
         let binding = self.current()?;
         let hosts = destinations(excluded_routes()?)?;
         let password = uuid::Uuid::new_v4().simple().to_string();
-        let permit = Permit::new(binding.listener.port, &password);
+        let permit = Permit::new(binding.listener.port, &password, &rules);
         let (config, applied) = profile(&rules, binding.listener.port, &hosts, &password)?;
         let mut relay = Relay::start(
             self.bundle.as_ref().ok_or("profile_offline")?,
@@ -587,21 +616,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mac_profile_only_matches_the_chosen_copy_and_tcp() {
+    fn mac_profile_matches_only_the_chosen_copy_and_transport() {
         let selected = json!({
             "id":1, "match":"exact", "path":"/usr/bin/true", "protocol":"tcp",
             "enabled":true, "target":"proxy"
         });
         for (field, value) in [
             ("match", json!("contains")),
-            ("protocol", json!("both")),
-            ("protocol", json!("udp")),
+            ("protocol", json!("all")),
+            ("protocol", Value::Null),
             ("hosts", json!("*")),
             ("target", json!("DEFAULT")),
         ] {
             let mut bad = selected.clone();
             bad[field] = value;
             assert!(serde_json::from_value::<Input>(bad).is_err());
+        }
+        for protocol in ["tcp", "udp", "both"] {
+            let mut row = selected.clone();
+            row["protocol"] = json!(protocol);
+            let rules: Vec<Input> = serde_json::from_value(json!([row])).unwrap();
+            let (body, reported) =
+                profile(&rules, 2345, &destinations(vec![]).unwrap(), "fixture-only").unwrap();
+            let doc: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(doc["proxyConfigs"][0]["type"], "socks5");
+            assert_eq!(
+                doc["proxyRules"][0]["protocol"],
+                protocol.to_ascii_uppercase()
+            );
+            assert_eq!(reported.len(), 1);
+            let p = Permit::new(2345, "fixture-only", &rules);
+            assert_eq!(p.tcp, protocol != "udp");
+            assert_eq!(p.udp, protocol != "tcp");
         }
         let rules: Vec<Input> = serde_json::from_value(json!([selected, {
             "id":8, "match":"exact", "path":"/Applications/Another.app", "protocol":"tcp",
@@ -702,62 +748,104 @@ mod tests {
     }
 
     #[test]
-    fn mac_private_listener_accepts_only_numeric_http_tunnels() {
-        let parse =
-            |s: &str| address(format!("CONNECT {s} HTTP/1.1\r\nHost: {s}\r\n\r\n").as_bytes());
-        assert_eq!(parse("20.10.0.1:443"), Some(Ipv4Addr::new(20, 10, 0, 1)));
-        for dest in [
-            "10.0.0.1:443",
-            "127.0.0.1:443",
-            "169.254.1.1:80",
-            "host.test:80",
-            "[::1]:443",
-            "20.10.0.1:53",
-            "20.10.0.1:853",
-            "20.10.0.1:5353",
-            "20.10.0.1:0",
+    fn mac_numeric_destinations_only_for_both_transports() {
+        let frame = [1, 20, 10, 0, 1, 1, 187];
+        assert_eq!(destination(&frame), Some(Ipv4Addr::new(20, 10, 0, 1)));
+        for ip in [
+            [10, 0, 0, 1],
+            [127, 0, 0, 1],
+            [169, 254, 1, 1],
+            [192, 88, 99, 3],
+            [224, 0, 0, 1],
+            [198, 18, 0, 1],
+            [100, 64, 0, 1],
         ] {
-            assert!(parse(dest).is_none());
+            let mut bad = frame;
+            bad[1..5].copy_from_slice(&ip);
+            assert_eq!(destination(&bad), None);
         }
-        assert!(address(b"CONNECT 20.10.0.1:443 HTTP/1.1\r\nHost: 10.1.2.3:443\r\n\r\n").is_none());
+        for port in [0u16, 53, 137, 138, 853, 5353, 5355] {
+            let mut bad = frame;
+            bad[5..7].copy_from_slice(&port.to_be_bytes());
+            assert_eq!(destination(&bad), None);
+        }
+        assert_eq!(destination(&frame[..6]), None);
+        for kind in [0, 3, 4] {
+            let mut bad = frame;
+            bad[0] = kind;
+            assert_eq!(destination(&bad), None);
+        }
     }
 
     #[test]
-    fn mac_marker_is_session_specific_and_never_reaches_the_engine() {
-        let permit = Permit::new(2222, "synthetic");
-        let prefix = "CONNECT 20.10.0.1:443 HTTP/1.1\r\nHost: 20.10.0.1:443";
-        let plain = format!("{prefix}\r\n\r\n");
-        let valid = format!(
-            "{prefix}\r\nProxy-Authorization: Basic {}\r\n\r\n",
-            STANDARD.encode("wp:synthetic")
-        );
-        assert_eq!(permit.strip(valid.as_bytes()).unwrap().1, plain);
-        assert!(
-            Permit::new(2222, "different")
-                .strip(valid.as_bytes())
-                .is_none()
-        );
-        assert!(permit.strip(plain.as_bytes()).is_none());
-        assert!(permit.strip(format!("{plain}{valid}").as_bytes()).is_none());
-        assert!(
-            permit
-                .strip(format!("{valid}trailing").as_bytes())
-                .is_none()
-        );
+    fn mac_private_socks_auth_and_transport_are_session_specific() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let rules: Vec<Input> = serde_json::from_value(json!([{
+            "id":1, "match":"exact", "path":"/usr/bin/true", "protocol":"both",
+            "enabled":true, "target":"proxy"
+        }]))
+        .unwrap();
+        let token = "0123456789abcdef0123456789abcdef";
+        let permit = Permit::new(2222, token, &rules);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         rt.block_on(async {
-            use tokio::io::AsyncWriteExt;
-            let (mut client, mut bridge) = tokio::io::duplex(11);
-            let (sent, received) = tokio::join!(
-                bridge.write_all(valid.as_bytes()),
-                handshake(&mut client, permit)
-            );
-            sent.unwrap();
-            let (ip, request) = received.unwrap();
-            assert_eq!(ip, Ipv4Addr::new(20, 10, 0, 1));
-            assert_eq!(request, plain);
+            let tcp = [5, 1, 0, 1, 20, 10, 0, 1, 1, 187];
+            let udp = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
+            for (p, req, want) in [
+                (permit, tcp, Some(Request::Tcp(tcp))),
+                (permit, udp, Some(Request::Udp)),
+                (
+                    Permit {
+                        udp: false,
+                        ..permit
+                    },
+                    udp,
+                    None,
+                ),
+                (
+                    Permit {
+                        tcp: false,
+                        ..permit
+                    },
+                    tcp,
+                    None,
+                ),
+                (permit, [5, 3, 0, 1, 10, 0, 0, 1, 1, 2], None),
+                (permit, [5, 2, 0, 1, 0, 0, 0, 0, 0, 0], None),
+            ] {
+                let (mut client, mut bridge) = tokio::io::duplex(1);
+                let ((), result) = tokio::join!(
+                    async {
+                        let mut reply = [0; 2];
+                        bridge.write_all(&[5, 2, 0, 2]).await.unwrap();
+                        bridge.read_exact(&mut reply).await.unwrap();
+                        assert_eq!(reply, [5, 2]);
+                        bridge.write_all(&[1, 2, b'w', b'p', 32]).await.unwrap();
+                        bridge.write_all(token.as_bytes()).await.unwrap();
+                        bridge.read_exact(&mut reply).await.unwrap();
+                        assert_eq!(reply, [1, 0]);
+                        bridge.write_all(&req).await.unwrap();
+                    },
+                    handshake(&mut client, p)
+                );
+                assert_eq!(result, want);
+            }
+            for bad in [
+                vec![5, 1, 0, 0],
+                [
+                    vec![5, 2, 0, 2, 1, 2, b'w', b'p', 32],
+                    vec![b'a'; 32],
+                    udp.to_vec(),
+                ]
+                .concat(),
+            ] {
+                let (mut client, mut bridge) = tokio::io::duplex(64);
+                bridge.write_all(&bad).await.unwrap();
+                bridge.shutdown().await.unwrap();
+                assert_eq!(handshake(&mut client, permit).await, None);
+            }
         });
     }
 

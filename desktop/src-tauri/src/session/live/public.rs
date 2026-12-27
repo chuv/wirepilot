@@ -1,7 +1,6 @@
 //! Two loopback listeners share one publication decision. The private listener
 //! is the stable endpoint guarded by ProxyBridge. The user-facing port accepts
 //! ordinary mixed HTTP/SOCKS5 and can be closed independently.
-#[cfg(windows)]
 use super::datagrams;
 use super::{Listener, Result, sockets};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
@@ -72,9 +71,43 @@ impl Front {
     }
 }
 
-async fn forward(mut client: TcpStream, mut target: Target, private: bool) {
-    // HTTP CONNECT is the only TCP transport the pinned relay uses. Its
-    // other protocol is a dedicated no-auth SOCKS5 UDP control channel.
+// Check the accepted socket as well as the listener before sending
+// application bytes or opening an associated UDP socket.
+pub(super) async fn worker(owner: Listener) -> std::io::Result<TcpStream> {
+    let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, owner.port);
+    let server = TcpStream::connect(endpoint).await?;
+    #[cfg(windows)]
+    if datagrams::peer_pid(&server).await? != owner.pid {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let local = server.local_addr()?;
+        let mut accepted = false;
+        for delay in [0, 1, 3, 10, 25, 50] {
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            if sockets::owns_connection(owner.pid, owner.port, local.port()).unwrap_or(false) {
+                accepted = true;
+                break;
+            }
+        }
+        if !accepted {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    if !tokio::task::spawn_blocking(move || sockets::owns_listener(owner.pid, owner.port)).await?? {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(server)
+}
+
+async fn forward(client: TcpStream, mut target: Target, private: bool) {
+    #[cfg(windows)]
+    let mut client = client;
+    // The Windows bridge uses HTTP CONNECT and an unauthenticated
+    // SOCKS5 UDP control channel checked against its process ID.
     #[cfg(windows)]
     if private {
         let mut first = [0];
@@ -92,13 +125,13 @@ async fn forward(mut client: TcpStream, mut target: Target, private: bool) {
         }
     }
     #[cfg(target_os = "macos")]
-    let connect = if private {
-        let Some(header) = super::mac_relay::admit(&mut client).await else {
+    let (mut client, connect) = if private {
+        let Some((client, req)) = super::mac_relay::admit(client, target.clone()).await else {
             return;
         };
-        Some(header)
+        (client, Some(req))
     } else {
-        None
+        (client, None)
     };
     // Never replay data accepted before a switch on a different exit.
     if !matches!(target.has_changed(), Ok(false)) {
@@ -108,51 +141,16 @@ async fn forward(mut client: TcpStream, mut target: Target, private: bool) {
         return;
     };
     let pipe = async {
-        let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, owner.port);
-        let Ok(mut server) = TcpStream::connect(endpoint).await else {
+        let Ok(mut server) = worker(owner).await else {
             return;
         };
-        // Check the established connection itself. A listener snapshot alone
-        // does not prove which process accepted the new connection.
-        #[cfg(windows)]
-        if datagrams::peer_pid(&server).await.ok() != Some(owner.pid) {
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let Ok(local) = server.local_addr() else {
-                return;
-            };
-            let mut accepted = false;
-            for delay in [0, 1, 3, 10, 25, 50] {
-                if delay > 0 {
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-                }
-                if sockets::owns_connection(owner.pid, owner.port, local.port()).unwrap_or(false) {
-                    accepted = true;
-                    break;
-                }
-            }
-            if !accepted {
-                return;
-            }
-        }
-        if tokio::task::spawn_blocking(move || sockets::owns_listener(owner.pid, owner.port))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            != Some(true)
-        {
-            return;
-        }
         let _ = client.set_nodelay(true);
         let _ = server.set_nodelay(true);
         #[cfg(target_os = "macos")]
-        if let Some(header) = connect {
-            use tokio::io::AsyncWriteExt;
-            if server.write_all(header.as_bytes()).await.is_err() {
-                return;
-            }
+        if let Some(req) = connect
+            && datagrams::connect_tcp(&mut server, req).await.is_err()
+        {
+            return;
         }
         let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
     };

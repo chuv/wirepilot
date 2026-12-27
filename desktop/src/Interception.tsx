@@ -1,7 +1,7 @@
 import { ArrowRight, ShieldAlert, ShieldCheck, ShieldOff } from 'lucide-react'
 import { Modal } from './Forms'
 import type { Pilot } from './usePilot'
-import type { Rule } from './model'
+import { MAC_UDP_HINT, proxyProtocols, ruleProtocols, type Rule } from './model'
 import './interception.css'
 
 const proxied = (r: Rule) => r.enabled && r.target === 'proxy'
@@ -21,11 +21,11 @@ function hint(p: Pilot) {
       ? 'Правила действуют. Передача приостановлена до ручной проверки HTTPS или смены сервера на обзоре.'
       : 'Для запуска перехвата проверь маршрут или смени сервер на обзоре.'
   if (p.mac && p.bridge === 'active')
-    return 'ProxyBridge · TCP по IPv4. При сбое возможен прямой выход. При изменении правил ProxyBridge перезапустится.'
+    return `ProxyBridge · ${proxyProtocols(p.config.rules)} по IPv4. При сбое возможен прямой выход. При изменении правил ProxyBridge перезапустится.`
   if (p.bridge === 'active')
     return 'Правила обновляются сразу для новых соединений. Чтобы сменить путь для уже открытых соединений, перезапусти приложение.'
   if (p.mac && !p.config.rules.some(proxied))
-    return 'Добавь приложение для перехвата TCP по IPv4 через ProxyBridge.'
+    return 'Добавь приложение для перехвата TCP и UDP по IPv4 через ProxyBridge.'
   if (!p.config.rules.some(proxied))
     return 'Включи правило «Через прокси», и WirePilot применит его автоматически.'
   if (!p.interceptionEnabled)
@@ -90,7 +90,7 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
     <Modal title="Применить правила?" close={close}>
       <p className="explain">
         {p.mac
-          ? 'WirePilot запустит ProxyBridge 4.3.0 без окна и передаст правила на время сессии. Для новых TCP-соединений по IPv4 будет'
+          ? 'WirePilot запустит ProxyBridge 4.3.0 без окна и передаст правила на время сессии. Для новых соединений по IPv4 будет'
           : 'WirePilot запустит WinDivert и применит правила по порядку. Для новых соединений по IPv4 будет'}{' '}
         использован <b>{p.current?.title}</b> или резервный провайдер. Остальные программы продолжат работу
         через {p.mac ? 'macOS' : 'Windows'}.
@@ -108,7 +108,7 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
                     : rule.match === 'name'
                       ? 'Имя EXE'
                       : 'Путь к EXE'}{' '}
-                · {rule.protocol === 'tcp' ? 'TCP' : 'TCP и UDP'}
+                · {ruleProtocols[rule.protocol ?? 'both']}
               </small>
             </div>
             <ArrowRight size={14} />
@@ -120,7 +120,8 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
         <p className="explain warn">
           Если macOS запросит подтверждение, разреши сетевое расширение ProxyBridge в системных настройках.
           ProxyBridge выключит собственный DNS-прокси и при сбое запуска может пересоздать свою сетевую
-          конфигурацию. UDP, IPv6 и локальные адреса остаются вне перехвата. При сбое возможен прямой выход.
+          конфигурацию. При сбое возможен прямой выход.
+          {enabled.some((r) => r.target === 'proxy' && r.protocol !== 'tcp') && ' ' + MAC_UDP_HINT}
         </p>
       ) : (
         <p className="explain">

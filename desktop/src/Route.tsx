@@ -1,6 +1,14 @@
 import { useState } from 'react'
 import { problem, type Pilot } from './usePilot'
-import { BASE_PORT, countryName, ordered, promote, validPublicPort, type Provider } from './model'
+import {
+  BASE_PORT,
+  countryName,
+  ordered,
+  promote,
+  proxyProtocols,
+  validPublicPort,
+  type Provider,
+} from './model'
 import {
   ArrowDown,
   ArrowUp,
@@ -177,7 +185,7 @@ function DesktopHero({ p }: HeroProps) {
         : 'Проверь защиту'
       : bridge === 'active'
         ? p.mac
-          ? 'ProxyBridge · TCP/IPv4'
+          ? 'ProxyBridge · ' + proxyProtocols(p.config.rules) + '/IPv4'
           : 'Активен'
         : !p.config.rules.some((r) => r.enabled && r.target === 'proxy')
           ? 'Нет активных правил'

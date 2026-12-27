@@ -36,7 +36,16 @@ import {
   Zap,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { application, titles, kindLabels, promote, AUTO_DNS_HINT, serverCount } from './model'
+import {
+  application,
+  titles,
+  kindLabels,
+  promote,
+  AUTO_DNS_HINT,
+  MAC_UDP_HINT,
+  serverCount,
+  ruleProtocols,
+} from './model'
 import type { Environment, Mode, Page, Provider, Rule, VpnClient } from './model'
 import { usePilot, problem, type Pilot } from './usePilot'
 import { AppIcon, CiscoMark, Flag, Wordmark } from './Art'
@@ -551,7 +560,7 @@ function Rules(view: View) {
                 <span className="names">
                   <b>{r.match === 'contains' ? r.path : app.title}</b>
                   <small>
-                    {r.protocol === 'tcp' ? 'TCP · ' : ''}
+                    {r.protocol && ruleProtocols[r.protocol] + ' · '}
                     {r.match === 'contains'
                       ? 'Подстрока пути'
                       : r.match === 'name'
@@ -793,7 +802,8 @@ function Dialogs({
           {p.mac ? (
             <Info icon={Blocks} title="Приложения">
               {p.hasInterception
-                ? 'ProxyBridge 4.3.0 применяет первое подходящее правило к TCP по IPv4. Путь .app включает вложенные процессы. UDP, IPv6 и локальные сети остаются вне перехвата. При сбое возможен прямой выход.'
+                ? 'ProxyBridge 4.3.0 применяет первое подходящее правило для TCP или UDP по IPv4. Путь .app включает вложенные процессы. При сбое возможен прямой выход. ' +
+                  MAC_UDP_HINT
                 : 'Если ProxyBridge нет в папке «Программы», выбери пакет WirePilot с ProxyBridge. Установщик не заменяет существующую копию. Если версия несовместима, установи оригинальный ProxyBridge 4.3.0 вручную и перезапусти WirePilot.'}
             </Info>
           ) : (

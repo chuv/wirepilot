@@ -18,6 +18,7 @@ import {
   BASE_PORT,
   restore,
   liveRuleCommand,
+  proxyProtocols,
   validPublicPort,
   ruleError,
   firstRule,
@@ -187,6 +188,44 @@ test('macOS plans accept absolute app and executable paths only in native monito
   ])
     assert.ok(pathError(bad, [], 3, 'monitor', true))
   for (const match of ['name', 'contains']) assert.ok(ruleError({ ...rules[0], match }, [], 'monitor', true))
+})
+
+test('macOS matches protocols in order and preserves explicit scope across restore and apply', () => {
+  const path = '/Applications/Browser.app'
+  const helper = path + '/Contents/MacOS/Helper'
+  const app = { id: 2, match: 'exact', path, target: 'proxy', enabled: true, protocol: 'both' }
+  const separate = { ...app, id: 1, path: helper, target: 'direct', protocol: 'udp' }
+  const rules = [separate, app]
+  const plan = restore('monitor', JSON.stringify({ ...initial('monitor'), rules }), true)
+  assert.deepEqual(liveRuleCommand(plan).rules, rules)
+  assert.equal(firstRule(rules, helper, 'udp'), separate)
+  assert.equal(firstRule(rules, helper, 'both'), separate)
+  assert.equal(firstRule(rules, helper, 'tcp'), app)
+  assert.equal(firstRule(rules, path, 'udp'), app)
+  assert.equal(firstRule(rules, '/tmp/Browser.app/Contents/MacOS/Helper', 'udp'), undefined)
+  assert.equal(exactRule(rules, helper), separate)
+  assert.ok(ruleError({ ...app, path: helper }, rules, 'monitor', true))
+  assert.equal(proxyProtocols(rules), 'TCP и UDP')
+  app.protocol = 'tcp'
+  assert.equal(proxyProtocols(rules), 'TCP')
+  separate.target = 'proxy'
+  assert.equal(proxyProtocols(rules), 'TCP и UDP')
+  app.enabled = false
+  assert.equal(proxyProtocols(rules), 'UDP')
+  assert.equal(firstRule(rules, helper), undefined)
+  for (const protocol of [undefined, null, '', 'UDP', 'all', ['tcp'], 'constructor']) {
+    const invalid = { ...plan, rules: [{ ...app, protocol }] }
+    assert.throws(() => restore('monitor', JSON.stringify(invalid), true), /bad_config/)
+  }
+})
+
+test('Windows rules retain implicit dual protocol or explicit TCP', () => {
+  const rule = { id: 1, path: 'C:\\Apps\\client.exe', target: 'proxy', enabled: true }
+  const config = { ...initial('monitor'), rules: [rule] }
+  assert.equal(firstRule(config.rules, rule.path, 'udp'), rule)
+  assert.ok(!('protocol' in liveRuleCommand(config).rules[0]))
+  for (const protocol of ['udp', 'both']) assert.ok(ruleError({ ...rule, protocol }, [], 'monitor'))
+  assert.equal(ruleError({ ...rule, protocol: 'tcp' }, [], 'monitor'), undefined)
 })
 
 test('every proxied rule uses the same verified port, including disabled ones', () => {

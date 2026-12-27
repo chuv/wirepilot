@@ -13,7 +13,7 @@ fn manifest() -> Value {
 fn signed(doc: Value) -> (Vec<u8>, String) {
     // A one-test identity, unrelated to the repository signing key.
     let mut seed = [0; 32];
-    for chunk in seed.chunks_exact_mut(16) {
+    for chunk in seed.as_chunks_mut::<16>().0 {
         chunk.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
     }
     let key = SigningKey::from_bytes(&seed);

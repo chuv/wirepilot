@@ -37,6 +37,8 @@ export const BASE_PORT = 2316
 export const PROVIDER_REVIEW = 2
 export const AUTO_DNS_HINT =
   'Если системный DNS не разрешит публичное имя VPN-сервера, WirePilot запросит его у Cloudflare по HTTPS.'
+export const MAC_UDP_HINT =
+  'Провайдер должен поддерживать UDP. WirePilot отбрасывает перехваченные UDP-пакеты для DNS, IPv6, локальных и рабочих сетей и адресов с отдельным маршрутом.'
 export interface ProviderOptions {
   secureDns?: boolean
   systemDns?: boolean
@@ -69,13 +71,15 @@ export interface Application {
   parents?: string[]
 }
 export type Match = 'exact' | 'contains' | 'name'
+export const ruleProtocols = { both: 'TCP и UDP', tcp: 'TCP', udp: 'UDP' }
 export interface Rule {
   id: number
   path: string
   target: TargetKind
   enabled: boolean
   match?: Match
-  protocol?: 'tcp'
+  // Windows omits this field for both protocols. macOS always specifies it.
+  protocol?: keyof typeof ruleProtocols
 }
 export interface Config {
   providers: Provider[]
@@ -333,8 +337,12 @@ export function pathError(path: string, rules: Rule[], id: number, mode: Mode, m
 
 export function ruleError(r: Rule, rules: Rule[], mode: Mode, mac = false) {
   const match = r.match ?? 'exact'
-  if (r.protocol !== undefined && r.protocol !== 'tcp') return 'Неизвестный протокол.'
-  if (mac && r.protocol !== 'tcp') return 'На macOS перехват доступен только для TCP.'
+  if (
+    mac
+      ? typeof r.protocol !== 'string' || !Object.hasOwn(ruleProtocols, r.protocol)
+      : r.protocol !== undefined && r.protocol !== 'tcp'
+  )
+    return 'Неизвестный протокол.'
   if (match === 'exact') return pathError(r.path, rules, r.id, mode, mac)
   if (mac) return 'На macOS нужен точный путь к приложению или исполняемому файлу.'
   if (match === 'name') {
@@ -359,8 +367,10 @@ export function ruleError(r: Rule, rules: Rule[], mode: Mode, mac = false) {
     return 'Такое правило уже есть.'
 }
 
-export function matches(r: Rule, path: string, protocol: 'tcp' | 'udp' = 'tcp') {
-  if ((r.protocol && r.protocol !== protocol) || protectedApps.has(application(path).key)) return false
+// A single connection uses one protocol. Editors use "both" to find overlap with either.
+export function matches(r: Rule, path: string, protocol: keyof typeof ruleProtocols = 'tcp') {
+  if (protocol !== 'both' && r.protocol && r.protocol !== 'both' && r.protocol !== protocol) return false
+  if (protectedApps.has(application(path).key)) return false
   const needle = r.path.toLowerCase()
   if (r.match === 'contains') return path.toLowerCase().includes(needle)
   if (r.match === 'name') return application(path).name.toLowerCase() === needle
@@ -369,12 +379,23 @@ export function matches(r: Rule, path: string, protocol: 'tcp' | 'udp' = 'tcp') 
   return path.toLowerCase() === needle
 }
 
-export const firstRule = (rules: Rule[], path: string, protocol: 'tcp' | 'udp' = 'tcp') =>
+export function proxyProtocols(rules: Rule[]) {
+  const active = rules.filter((r) => r.enabled && r.target === 'proxy')
+  if (!active.length) return ''
+  if (active.every((r) => r.protocol === 'tcp')) return ruleProtocols.tcp
+  if (active.every((r) => r.protocol === 'udp')) return ruleProtocols.udp
+  return ruleProtocols.both
+}
+
+export const firstRule = (rules: Rule[], path: string, protocol: keyof typeof ruleProtocols = 'tcp') =>
   rules.find((r) => r.enabled && matches(r, path, protocol))
+// Editors need an existing rule even if it doesn't cover this TCP connection.
 export const exactRule = (rules: Rule[], path: string) =>
   rules.find(
     (r) =>
-      (r.match ?? 'exact') === 'exact' && r.path.toLowerCase() === path.toLowerCase() && matches(r, path),
+      (r.match ?? 'exact') === 'exact' &&
+      r.path.toLowerCase() === path.toLowerCase() &&
+      matches(r, path, 'both'),
   )
 
 // Propose only candidates. Each additional EXE requires an explicit selection.
