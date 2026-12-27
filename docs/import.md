@@ -28,7 +28,7 @@ Add each HTTPS subscription separately. A list of server links is a local docume
 Some providers require a [device ID (HWID)](https://docs.rw/features/hwid-device-limit/). WirePilot sends the first request without an ID. If the server explicitly requests one, you can approve a second request or cancel. Registration can use a device slot even if you cancel later. An account at its limit may require removing an old device through the provider.
 
 - The ID comes from a random local seed and the HTTPS origin (host and port). WirePilot does not read hardware serial numbers. Links on the same origin share an ID, even when a subscription token changes.
-- Approval applies to this subscription and its manual refreshes. The ID stays stable across app updates while the local data remains intact. Removing a local subscription does not unregister the device with the provider.
+- Approval applies to this subscription and its manual refreshes. The ID stays stable across app updates while the local data remains intact. If local data is lost or replaced, refresh stops before sending a different ID. Removing a local subscription does not unregister the device with the provider.
 - If an imported client record or a previously saved subscription starts requiring an ID, add the HTTPS link separately to review the request.
 
 ### VLESS without TLS

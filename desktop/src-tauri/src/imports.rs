@@ -226,7 +226,9 @@ fn match_legacy(
         let Ok(old) = vault::read(dir, &id) else {
             continue;
         };
-        if old.origin.is_some() {
+        // A manually authorized subscription isn't a legacy client clone.
+        // Replacing it from a cache would silently lose its device binding.
+        if old.origin.is_some() || old.device_binding.is_some() {
             continue;
         }
         let mut candidates = Vec::new();
@@ -273,7 +275,7 @@ pub fn save(dir: &Path, source: String) -> Result<Stored> {
     if payload.plain_vless() {
         return Err("plain_vless_review");
     }
-    if payload.use_device {
+    if payload.device_challenge || payload.device_binding.is_some() {
         return Err("subscription_hwid_required");
     }
     store_import(dir, payload, preview)
@@ -368,10 +370,12 @@ struct Payload {
     kind: String,
     // Preserve the exact URL including any encoded token, query order and label.
     link: Option<String>,
-    // Only the consent flag travels with the encrypted subscription. The
-    // installation's per-origin identifier is never accepted from input.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    use_device: bool,
+    // A challenge is transient. A successful registration pins the ID's
+    // fingerprint in the encrypted record, never in the UI or a provider file.
+    #[serde(skip)]
+    device_challenge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_binding: Option<[u8; 32]>,
     // Only validated, explicitly projected outbounds. Never a whole provider file.
     nodes: Vec<serde_json::Value>,
     // Original display tags are encrypted alongside the nodes and never
@@ -420,7 +424,7 @@ fn single_vless(text: &str) -> bool {
 #[cfg(any(windows, target_os = "macos"))]
 impl Payload {
     fn device_required(&self) -> bool {
-        self.use_device && self.kind == "subscription" && self.nodes.is_empty()
+        self.device_challenge && self.kind == "subscription" && self.nodes.is_empty()
     }
 
     fn plain_vless(&self) -> bool {
@@ -430,7 +434,9 @@ impl Payload {
     fn checked(self) -> Result<Self> {
         if !matches!(self.kind.as_str(), "vless" | "subscription" | "config")
             || (self.kind == "vless" && self.nodes.len() != 1)
-            || (self.use_device && (self.kind != "subscription" || self.nodes.is_empty()))
+            || self.device_challenge
+            || (self.device_binding.is_some()
+                && (self.kind != "subscription" || self.nodes.is_empty()))
             || (self.nodes.iter().any(|n| n["type"] == "vless_plain") && !self.plain_vless())
             || (!self.tags.is_empty() && self.tags.len() != self.nodes.len())
             || self
@@ -506,10 +512,10 @@ impl Payload {
     ) -> Result<Self> {
         if self.nodes.is_empty() && self.kind == "subscription" {
             return match self.fetched(dir, preview, fetch) {
-                Err("subscription_hwid_required") if preview && !self.use_device => {
+                Err("subscription_hwid_required") if preview && !self.device_challenge => {
                     // This is a challenge, not a saved source. Only confirm_device()
                     // can consume this preview and send the identifier.
-                    self.use_device = true;
+                    self.device_challenge = true;
                     Ok(self)
                 }
                 result => result,
@@ -528,17 +534,26 @@ impl Payload {
             return Err("source_missing");
         }
         let link = self.link.as_deref().ok_or("source_missing")?;
-        let device = self
-            .use_device
-            .then(|| device::for_subscription(dir, link, preview))
+        use sha2::{Digest, Sha256};
+        let register = preview && self.device_required();
+        let device = (register || self.device_binding.is_some())
+            .then(|| device::for_subscription(dir, link, register))
             .transpose()?;
+        let binding = device
+            .as_ref()
+            .map(|id| <[u8; 32]>::from(Sha256::digest(id.as_bytes())));
+        if !register && binding != self.device_binding {
+            // A replacement seed must not silently register another device.
+            return Err("device_id_failed");
+        }
         let (body, headers) = match fetch(link, device.as_deref()) {
-            Err("subscription_hwid_required") if self.use_device => {
+            Err("subscription_hwid_required") if device.is_some() => {
                 return Err("subscription_device_rejected");
             }
             result => result?,
         };
         let mut payload = self.with_document(&body, preview)?;
+        payload.device_binding = binding;
         payload.metadata.apply_headers(headers);
         payload.metadata.title = payload
             .metadata
@@ -571,7 +586,7 @@ impl Payload {
         if self.kind == "subscription" {
             updated.kind = "subscription".into();
             updated.link = self.link.clone();
-            updated.use_device = self.use_device;
+            updated.device_binding = self.device_binding;
         } else if self.kind == "vless"
             && updated.nodes.len() == 1
             && single_vless(formats::trim(text))

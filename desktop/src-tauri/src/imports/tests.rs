@@ -555,7 +555,15 @@ fn legacy_match_is_one_to_one_and_uses_the_link_or_complete_local_nodes() {
     assert_eq!(list[0].previous.as_ref(), Some(&stored.id));
     assert_eq!(list[1].previous.as_ref(), Some(&remote.id));
     assert!(list[2].previous.is_none());
-    for id in [stored.id, duplicate.id, remote.id] {
+    let mut bound = link.replaced(URL).unwrap();
+    bound.device_binding = Some([1; 32]);
+    let manual = vault::write(&dir, &bound).unwrap();
+    assert!(
+        scan(vec![manual.id.clone()])
+            .iter()
+            .all(|s| s.previous.is_none())
+    );
+    for id in [stored.id, duplicate.id, remote.id, manual.id] {
         remove(&dir, &id).unwrap();
     }
     for file in [db, path, other] {
@@ -791,7 +799,7 @@ fn device_challenge_is_one_shot_scoped_to_the_origin_and_independent_of_plain_co
         .unwrap()
         .checked()
         .unwrap();
-    assert!(downloaded.use_device && !downloaded.device_required());
+    assert!(downloaded.device_binding.is_some() && !downloaded.device_required());
     let json = serde_json::to_string(&downloaded).unwrap();
     assert!(!json.contains(&first_id));
     let restored: Payload = serde_json::from_str(&json).unwrap();
@@ -801,8 +809,8 @@ fn device_challenge_is_one_shot_scoped_to_the_origin_and_independent_of_plain_co
             Ok((URL.into(), Metadata::default()))
         })
         .unwrap();
-    assert!(refreshed.use_device);
-    assert!(refreshed.replaced(URL).unwrap().use_device);
+    assert!(refreshed.device_binding == downloaded.device_binding);
+    assert!(refreshed.replaced(URL).unwrap().device_binding == downloaded.device_binding);
     assert_eq!(
         refreshed
             .fetched(&dir, false, |_, _| Err("subscription_hwid_required"))
@@ -834,6 +842,16 @@ fn device_challenge_is_one_shot_scoped_to_the_origin_and_independent_of_plain_co
             Ok((URL.into(), Metadata::default()))
         })
         .unwrap();
-    assert!(!original.use_device);
+    assert!(original.device_binding.is_none());
+    fs::remove_file(dir.join("subscription.seed")).unwrap();
+    device::for_subscription(&dir, "https://other.test/test", true).unwrap();
+    assert_eq!(
+        refreshed
+            .fetched(&dir, false, |_, _| panic!(
+                "changed identity must not be sent"
+            ))
+            .err(),
+        Some("device_id_failed")
+    );
     fs::remove_dir_all(dir).unwrap();
 }
