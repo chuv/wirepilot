@@ -156,13 +156,41 @@ fn configure(host: String, group: String) -> Result<Profile> {
     })
 }
 
-fn load(dir: &Path) -> Result<Profile> {
-    let id = selected(dir)?.ok_or("oc_missing")?;
-    let profile: Profile = vault::read_secret(dir, &id).map_err(|_| STORAGE)?;
-    if !cisco::valid_gateway(&profile.host, &profile.group) || !valid_identity(&profile.identity) {
-        return Err(STORAGE);
+// Only the saved connection settings live for this process. The vault
+// key, client identity, TLS session and VPN cookie are never cached here.
+#[derive(Default)]
+struct ProfileCache(Option<(vault::VpnRecord, Profile)>);
+
+impl ProfileCache {
+    fn load(&mut self, dir: &Path) -> Result<&Profile> {
+        self.load_with(dir, vault::VpnRecord::read)
     }
-    Ok(profile)
+
+    fn load_with(
+        &mut self,
+        dir: &Path,
+        unlock: impl FnOnce(&mut vault::VpnRecord) -> Result<Profile>,
+    ) -> Result<&Profile> {
+        let old = self.0.take();
+        let id = selected(dir)?.ok_or("oc_missing")?;
+        let mut record = vault::VpnRecord::open(dir, &id).map_err(|_| STORAGE)?;
+        let profile = match old {
+            Some((prior, value)) if prior == record => value,
+            _ => {
+                let value = unlock(&mut record).map_err(|code| match code {
+                    "oc_keychain" => code,
+                    _ => STORAGE,
+                })?;
+                if !cisco::valid_gateway(&value.host, &value.group)
+                    || !valid_identity(&value.identity)
+                {
+                    return Err(STORAGE);
+                }
+                value
+            }
+        };
+        Ok(&self.0.insert((record, profile)).1)
+    }
 }
 
 #[derive(Serialize)]
@@ -185,6 +213,7 @@ struct Details {
 
 #[derive(Default)]
 pub(super) struct Vpn {
+    profile: ProfileCache,
     client: Option<Client>,
     error: Option<&'static str>,
 }
@@ -286,7 +315,7 @@ impl Vpn {
         }
         Client::check_helper()?;
         require_idle_cisco(cisco::fresh_status())?;
-        let profile = load(dir)?;
+        let profile = self.profile.load(dir)?;
         let (cookie, pin) = auth::authenticate(&profile.host, &profile.group, &profile.identity)?;
         // An external Cisco session can start while TLS or Keychain waits.
         state.check_active()?;
@@ -310,6 +339,7 @@ impl Vpn {
     }
 
     pub fn shutdown(&mut self, app: &AppHandle) -> Result<()> {
+        self.profile = ProfileCache::default();
         if self.client.is_none() {
             return Ok(());
         }
@@ -348,6 +378,7 @@ async fn edit(
         if vpn.running() {
             return Err(BUSY);
         }
+        vpn.profile = ProfileCache::default();
         match profile {
             Some(profile) => store(&dir, &profile)?,
             None => forget(&dir)?,
@@ -572,6 +603,53 @@ mod tests {
     }
 
     #[test]
+    fn mac_reconnect_reuses_only_an_unchanged_unlocked_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let selector = dir.join("profile.id");
+        let file = dir.join(format!("vpn-{id}.wpk"));
+        let mut data = b"WPKC\x01\x02".to_vec();
+        data.extend([1; 32]);
+        fs::write(&selector, &id).unwrap();
+        fs::write(&file, &data).unwrap();
+        let mut cache = ProfileCache::default();
+        let unlock = |_: &mut vault::VpnRecord| {
+            Ok(Profile {
+                host: "vpn.example.test".to_owned(),
+                group: "synthetic".to_owned(),
+                identity: "a".repeat(64),
+            })
+        };
+        let denied = |_: &mut vault::VpnRecord| Err("oc_keychain");
+        assert_eq!(cache.load_with(&dir, denied).err(), Some("oc_keychain"));
+        assert!(cache.0.is_none());
+        assert!(cache.load_with(&dir, unlock).is_ok());
+        assert!(cache.load_with(&dir, denied).is_ok());
+        assert_eq!(
+            ProfileCache::default().load_with(&dir, denied).err(),
+            Some("oc_keychain")
+        );
+        data[8] ^= 1;
+        fs::write(&file, &data).unwrap();
+        assert_eq!(cache.load_with(&dir, denied).err(), Some("oc_keychain"));
+        assert!(cache.0.is_none());
+        assert!(cache.load_with(&dir, unlock).is_ok());
+        fs::remove_file(&file).unwrap();
+        assert_eq!(cache.load_with(&dir, denied).err(), Some(STORAGE));
+        assert!(cache.0.is_none());
+        fs::write(&file, &data).unwrap();
+        assert!(cache.load_with(&dir, unlock).is_ok());
+        let next = Uuid::new_v4().to_string();
+        fs::write(dir.join(format!("vpn-{next}.wpk")), &data).unwrap();
+        fs::write(&selector, next).unwrap();
+        assert_eq!(cache.load_with(&dir, denied).err(), Some("oc_keychain"));
+        fs::remove_file(selector).unwrap();
+        assert_eq!(cache.load_with(&dir, denied).err(), Some("oc_missing"));
+        assert!(cache.0.is_none());
+    }
+
+    #[test]
     #[ignore = "Requires an isolated macOS test account with an unlocked Keychain"]
     fn profile_replacement_in_keychain() {
         let dir = std::env::temp_dir()
@@ -583,10 +661,16 @@ mod tests {
             group: "synthetic".to_owned(),
             identity: "a".repeat(64),
         };
-        assert_eq!(load(&dir).err(), Some("oc_missing"));
+        let mut cache = ProfileCache::default();
+        assert_eq!(cache.load(&dir).err(), Some("oc_missing"));
         store(&dir, &profile).unwrap();
         let first = selected(&dir).unwrap().unwrap();
-        assert!(load(&dir).unwrap().host == profile.host);
+        assert!(cache.load(&dir).unwrap().host == profile.host);
+        assert!(
+            cache
+                .load_with(&dir, |_| panic!("unexpected second unlock"))
+                .is_ok()
+        );
         for entry in fs::read_dir(&dir).unwrap() {
             let contents = fs::read(entry.unwrap().path()).unwrap();
             let text = String::from_utf8_lossy(&contents);
@@ -596,11 +680,11 @@ mod tests {
         profile.group.clear();
         store(&dir, &profile).unwrap();
         assert!(vault::read_secret::<Profile>(&dir, &first).is_err());
-        assert!(load(&dir).unwrap().identity == profile.identity);
-        assert!(load(&dir).unwrap().group.is_empty());
+        assert!(cache.load(&dir).unwrap().identity == profile.identity);
+        assert!(cache.load(&dir).unwrap().group.is_empty());
         forget(&dir).unwrap();
         forget(&dir).unwrap();
-        assert_eq!(load(&dir).err(), Some("oc_missing"));
+        assert_eq!(cache.load(&dir).err(), Some("oc_missing"));
         fs::remove_dir(dir).unwrap();
     }
 }

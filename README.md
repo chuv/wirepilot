@@ -43,7 +43,7 @@ In the desktop app, open **Settings → Updates** to check manually or change th
 
 **Installation requires confirmation.** Save your work first. WirePilot exits and stops the local proxy, traffic interception, and its built-in OpenConnect VPN. Active connections may drop. Follow the prompts in the system installer.
 
-On macOS, reopen WirePilot from Applications. Keychain may ask for your login password again when the updated app first reads a saved provider.
+On macOS, an in-app update tries to reopen the verified copy in Applications. If you started the installer manually or updated from 0.8.0 or earlier, reopen WirePilot yourself. Keychain can ask for your login password when a different build reads a saved profile. See [Keychain access and reopening](docs/releases.md#macos-keychain-and-reopening).
 
 ### Routing limits
 

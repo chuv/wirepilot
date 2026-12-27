@@ -46,9 +46,17 @@ In the desktop app, open **Settings → Updates**. Both automatic options defaul
 - **Background downloads** fetch the installer for your platform after a check finds a newer stable version. Turn this off to download only when you choose. To avoid automatic update requests entirely, turn off both options.
 - **Installation** always requires confirmation. You can leave a downloaded update pending while you work. Save anything that depends on the network before confirming. WirePilot exits and stops the proxy, traffic interception, and the built-in OpenConnect session. Finish the update in the system installer.
 
-On Windows, setup tries to restart WirePilot after an in-app update. If it cannot, open WirePilot from the Start menu. On macOS, reopen the app in `/Applications` after installation. Check your version, startup settings, and connections.
+On Windows, setup tries to restart WirePilot after an in-app update. Check your version, startup settings and connections after installation.
 
-On macOS, Keychain may request permission more than once when the updated app reads a saved provider. Verify the app and the item in the prompt before granting access. You can check that the provider is still available by opening its server list.
+### macOS Keychain and reopening
+
+An update started in WirePilot closes the old app and opens the system installer. For up to 30 minutes a one-time process running as the same user waits for a new receipt for the expected version. It checks the installed bundle in `/Applications`, its signature and the executable hash from the verified package before asking macOS to open it. Cancellation does not start the app. The process removes its own temporary package after installation or cancellation. If the installer is still open at timeout, it leaves the package alone. There is no permanent login item for this task.
+
+Open `/Applications/WirePilot.app` yourself after a manual installation or when updating **from 0.8.0 or earlier**. Those versions have no relaunch process. The full installer replaces the app at this single location. If Spotlight shows other copies, check the paths of unpacked ZIPs and local builds.
+
+The Keychain item `dev.wirepilot.desktop.work-vpn.v1` protects the saved OpenConnect profile. The macOS dialog asks for the login keychain password. WirePilot never receives that password. After a successful read, reconnects in the same process reuse the unchanged gateway, group and certificate fingerprint. Editing or removing the profile, changing its encrypted record or quitting the app invalidates this copy. Each connection still authenticates with the selected certificate.
+
+Check the app and item before granting access. [Allow Once and Always Allow](https://support.apple.com/guide/keychain-access/kyca1243/mac) have different lifetimes. To let the same trusted build reopen that profile across launches, choose **Always Allow** for that item. An [ad hoc signature identifies a specific build](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements). After an update macOS may ask again. Provider keys and the certificate's private key have separate permissions.
 
 ### Network access and trust
 

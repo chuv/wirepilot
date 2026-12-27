@@ -122,7 +122,9 @@ export function useUpdates(env: Environment, mode: Mode) {
     return () => window.clearInterval(timer)
   }, [enabled, prefs.check])
 
-  return enabled ? { prefs, toggle, saved, offer, current, action, error, run } : null
+  return enabled
+    ? { prefs, toggle, saved, offer, current, action, error, run, mac: env.platform === 'macos' }
+    : null
 }
 
 type Updater = NonNullable<ReturnType<typeof useUpdates>>
@@ -177,6 +179,7 @@ export function Updates({ updates, blocked }: { updates: Updater; blocked: boole
               {offer.ready
                 ? 'Подпись проверена. После подтверждения WirePilot отключит прокси, перехват и встроенный VPN. Приложение закроется, и откроется мастер установки.'
                 : 'Перед установкой WirePilot проверит подпись обновления.'}
+              {updates.mac && offer.ready && ' После успешной установки WirePilot откроется снова.'}
             </small>
           </span>
           {offer.ready ? (

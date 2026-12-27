@@ -24,13 +24,14 @@ unsafe extern "C" {
     fn wp_vault_forget(kind: i32, id: *const u8) -> i32;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 enum Kind {
     Source = 1,
     Vpn = 2,
 }
 
+#[derive(PartialEq, Eq)]
 struct Record {
     id: String,
     kind: Kind,
@@ -86,7 +87,11 @@ impl Record {
                 output.len(),
             )
         };
-        (success == 1).then_some(()).ok_or(FAILED)
+        match success {
+            1 => Ok(()),
+            -2 if self.kind == Kind::Vpn => Err("oc_keychain"),
+            _ => Err(FAILED),
+        }
     }
 
     fn forget(&self) -> Result<()> {
@@ -150,7 +155,7 @@ impl Record {
         Ok(Some(file))
     }
 
-    fn read<T: DeserializeOwned>(&self) -> Result<T> {
+    fn sealed(&self) -> Result<Vec<u8>> {
         let file = self.open()?.ok_or(FAILED)?;
         let mut sealed = Vec::new();
         let limit = MAX_FILE - self.header().len();
@@ -160,8 +165,16 @@ impl Record {
         if sealed.len() > limit || sealed.len() <= OVERHEAD {
             return Err(FAILED);
         }
+        Ok(sealed)
+    }
+
+    fn read<T: DeserializeOwned>(&self) -> Result<T> {
+        self.decrypt(&mut self.sealed()?)
+    }
+
+    fn decrypt<T: DeserializeOwned>(&self, sealed: &mut [u8]) -> Result<T> {
         let mut plain = Plain(vec![0; sealed.len() - OVERHEAD]);
-        self.transform(&mut sealed, &mut plain.0)?;
+        self.transform(sealed, &mut plain.0)?;
         serde_json::from_slice(&plain.0).map_err(|_| FAILED)
     }
 
@@ -203,6 +216,27 @@ pub(crate) fn write_secret(dir: &Path, value: &impl Serialize) -> Result<String>
     Record::write(dir, Kind::Vpn, value)
 }
 
+// Recheck the file and its full authenticated ciphertext on every reconnect.
+// An ID alone would miss replacement or corruption of an existing record.
+#[derive(PartialEq, Eq)]
+pub(crate) struct VpnRecord {
+    record: Record,
+    sealed: Vec<u8>,
+}
+
+impl VpnRecord {
+    pub(crate) fn open(dir: &Path, id: &str) -> Result<Self> {
+        let record = Record::new(dir, id, Kind::Vpn)?;
+        let sealed = record.sealed()?;
+        Ok(Self { record, sealed })
+    }
+
+    pub(crate) fn read<T: DeserializeOwned>(&mut self) -> Result<T> {
+        self.record.decrypt(&mut self.sealed)
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn read_secret<T: DeserializeOwned>(dir: &Path, id: &str) -> Result<T> {
     Record::new(dir, id, Kind::Vpn)?.read()
 }

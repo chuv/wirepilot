@@ -19,11 +19,13 @@ if [[ -e "$release" || -L "$release" ]]; then
     echo "WirePilot $version already exists. Choose a new build root or bump the version." >&2
     exit 1
 fi
-app="$build/WirePilot.app"
+wp_open_stage installer
+kit="$stage/${release##*/}"
+wp_unpack_build "$kit"
+app="$kit/WirePilot.app"
 codesign --verify --deep --strict "$app"
 [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == dev.wirepilot.desktop ]]
 [[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$version" ]]
-stage=$(mktemp -d "${TMPDIR}installer.XXXXXXXX")
 cli="$artifacts/oc/openconnect"
 cli_hash=27c26f99b03705a74d2e96a8600f4752db45857f151a2bad71f2807301c68c62
 if $from_source; then
@@ -76,13 +78,7 @@ install -m 755 "$src/postinstall" "$scripts/postinstall"
 pkgbuild --root "$stage/root" --scripts "$scripts" --install-location / --ownership recommended \
     --identifier dev.wirepilot.vpn --version "$version" "$target"
 
-# Check the actual ZIP against the application pinned by the controller.
-kit="$stage/kit"
-mkdir "$kit"
-install -m 600 "$target" "$build/WirePilot.zip" "$build/SHA256SUMS.txt" LICENSE THIRD_PARTY.md "$kit/"
-ditto -x -k "$kit/WirePilot.zip" "$kit"
-codesign --verify --deep --strict "$kit/WirePilot.app"
-[[ "$(hash_requirement "$kit/WirePilot.app")" == "$requirement" ]]
+install -m 600 "$target" LICENSE THIRD_PARTY.md "$kit/"
 if $installer; then
     package="WirePilot-$version-macos-arm64.pkg"
     bash desktop/installer/macos/prepare-proxybridge.sh "$stage" "$from_source"
@@ -133,6 +129,7 @@ fi
     shasum -a 256 WirePilotVPN.pkg LICENSE THIRD_PARTY.md >> SHA256SUMS.txt
     shasum -a 256 -c SHA256SUMS.txt
 )
-mv -n "$kit" "$release"
-[[ ! -e "$kit" ]]
+mv -n "$kit" "$artifacts/"
+[[ ! -e "$kit" ]] || exit 1
+wp_retire_staged_app
 echo "WirePilot $version arm64 · $release"

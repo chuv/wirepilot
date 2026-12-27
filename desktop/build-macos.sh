@@ -14,8 +14,10 @@ fi
 core="$artifacts/core-darwin-arm64/sing-box"
 digest() { shasum -a 256 "$1" | cut -d' ' -f1; }
 [[ "$(digest "$core")" == "$(cat desktop/core/darwin-arm64.sha256)" ]]
-mkdir "$build"
-app="$build/WirePilot.app"
+[[ ! -e "$build" && ! -L "$build" ]] || { echo "Build already staged" >&2; exit 1; }
+wp_open_stage build
+output="$stage/${build##*/}"
+app="$output/WirePilot.app"
 bin="$app/Contents/MacOS"
 mkdir -p "$bin" "$app/Contents/Resources"
 install -m 755 "$core" "$bin/sing-box"
@@ -37,7 +39,7 @@ for path in "$bin/"*; do lipo "$path" -verify_arch arm64; done
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"
 # Reuse the artwork from the Tauri bundle for Finder and the Dock.
-icons="$build/WirePilot.iconset"
+icons="$stage/WirePilot.iconset"
 mkdir "$icons"
 render_icon() {
     local source=desktop/src-tauri/icons/icon.png
@@ -67,6 +69,12 @@ codesign --force --options runtime --sign - "$app"
 codesign --verify --deep --strict "$app"
 [[ "$(digest "$bin/wp-manager")" == "$WIREPILOT_MANAGER_SHA256" ]]
 [[ "$(digest "$bin/sing-box")" == "$(cat desktop/core/darwin-arm64.sha256)" ]]
-ditto -c -k --keepParent "$app" "$build/WirePilot.zip"
-(cd "$build"; shasum -a 256 WirePilot.zip WirePilot.app/Contents/MacOS/* > SHA256SUMS.txt)
+ditto -c -k --keepParent "$app" "$output/WirePilot.zip"
+(
+    cd "$output"
+    shasum -a 256 WirePilot.zip > SHA256SUMS.txt
+    shasum -a 256 WirePilot.app/Contents/MacOS/* > contents.sha256
+)
+mv -n "$output" "$scratch/"
+[[ ! -e "$output" ]] || exit 1
 echo "WirePilot $version arm64 staged. Run bash desktop/openconnect/package-macos.sh to finish the release."

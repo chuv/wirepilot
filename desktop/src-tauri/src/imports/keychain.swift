@@ -48,8 +48,11 @@ private struct VaultItem {
         attributes[kSecMatchLimit as String] = kSecMatchLimitOne
         attributes[kSecReturnData as String] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(attributes as CFDictionary, &result) == errSecSuccess,
-              let key = result as? Data, key.count == 32,
+        let status = SecItemCopyMatching(attributes as CFDictionary, &result)
+        if status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            return -2
+        }
+        guard status == errSecSuccess, let key = result as? Data, key.count == 32,
               let box = try? AES.GCM.SealedBox(combined: data),
               var plain = try? AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: associatedData),
               plain.count == data.count - 28 else { return 0 }

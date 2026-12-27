@@ -488,6 +488,24 @@ const downloadUpdate = { op: 'download_update', version: release.version }
 const installUpdate = { op: 'install_update', version: release.version }
 const updateCalls = (page) => page.evaluate(() => window.updateCalls)
 
+test('macOS explains reopening only for a verified update and respects cancellation', async (t) => {
+  const { page, button } = await desktopWindow(t, {
+    mac: true,
+    fresh: true,
+    updater: { enabled: true, offer: release, errors: { install_update: 'update_cancelled' } },
+  })
+  await page.getByText('Готово к установке · WirePilot ' + release.version).waitFor()
+  await button('Обновления').click()
+  assert.match(
+    await page.locator('.update-offer').innerText(),
+    /После успешной установки WirePilot откроется снова/,
+  )
+  await button('Установить…').click()
+  await page.waitForFunction(() => window.updateCalls.some((c) => c.op === 'install_update'))
+  assert.ok(await button('Установить…').isEnabled())
+  assert.equal(await page.locator('.updates .warn').count(), 0)
+})
+
 test('updates download once, require an explicit install click and allow cancellation', async (t) => {
   const { page, button, calls, activate } = await desktopWindow(t, {
     updater: {
@@ -1030,6 +1048,10 @@ test('macOS Cisco import keeps identity selection in Keychain and reports intera
   await button('Перенести').click()
   await dialog.waitFor({ state: 'hidden' })
   await toggle('Туннель OpenConnect').click()
+  await page.getByText(/Разрешать всегда/).waitFor()
+  await page.evaluate(() => (window.vpnFailure = 'oc_keychain'))
+  await button('Подключить').click()
+  await dialog.getByText(/Нет доступа к профилю OpenConnect/).waitFor()
   await page.evaluate(() => (window.vpnFailure = 'oc_interaction'))
   await button('Подключить').click()
   await dialog.getByText(/дополнительное подтверждение/).waitFor()

@@ -104,7 +104,9 @@ Without `--built-from-source`, packaging requires `artifacts/oc/openconnect` to 
 
 For an offline `--installer` build, place [ProxyBridge-v4.3.0-Universal-Installer.pkg](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) directly in the build root. With both flags, the [preparation script](installer/macos/prepare-proxybridge.sh) downloads it if absent. It verifies the package SHA-256, the pinned executable and the signatures of the app and extension, then extracts the bundle without running the vendor installer. The [installer check](installer/macos/check-proxybridge.sh) runs in a temporary directory.
 
-The [app build script](build-macos.sh) creates `WirePilot.app` and `WirePilot.zip` in `artifacts/tmp/WirePilot-<version>-<commit>`. The standalone ZIP supports explicit proxy use on its own. For per-app interception with that ZIP, install ProxyBridge 4.3.0 separately in `/Applications`.
+The [app build script](build-macos.sh) creates `WirePilot.app` and `WirePilot.zip` in `artifacts/tmp.noindex/WirePilot-<version>-<commit>`. The standalone ZIP supports explicit proxy use on its own. For per-app interception with that ZIP, install ProxyBridge 4.3.0 separately in `/Applications`.
+
+Packaging verifies the ZIP and its bundled executables against SHA256SUMS.txt and contents.sha256. The final version directory contains the app, ZIP and installers. Packaging removes its temporary expansions and retires the standalone staging copy only when the final app matches. The staged ZIP remains available for repackaging. To test cleanup on macOS, run `bash desktop/tests/macos-stage.sh` from the repository root.
 
 The finished package is in `artifacts/WirePilot-<version>`. Run `shasum -a 256 -c SHA256SUMS.txt` from that directory to verify it.
 

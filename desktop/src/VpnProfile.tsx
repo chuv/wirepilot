@@ -145,6 +145,13 @@ export function VpnProfile({ p, oc }: Settings) {
             Закрытый ключ остаётся в {p.mac ? 'Связке ключей macOS' : 'личном хранилище Windows'}. WirePilot
             не запрашивает файл ключа или пароль.
           </p>
+          {p.mac && oc.configured && (
+            <p>
+              Если macOS запрашивает пароль для «dev.wirepilot.desktop.work-vpn.v1», это доступ к настройкам
+              профиля. Для проверенной копии WirePilot выбери «Разрешать всегда», чтобы macOS запомнила выбор.
+              После обновления запрос может повториться.
+            </p>
+          )}
         </div>
       </div>
       <div className="info">

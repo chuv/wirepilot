@@ -13,6 +13,7 @@ xcrun --sdk macosx --show-sdk-version
 node -v
 npm -v
 rustc -V
+bash desktop/tests/macos-stage.sh
 (
   auth_test=$(mktemp -d)
   trap 'rm -f "$auth_test/check"; rmdir "$auth_test"' EXIT

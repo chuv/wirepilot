@@ -12,6 +12,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(test)]
 mod tests;
 
@@ -325,7 +327,8 @@ impl State {
         // Re-open and re-hash after the prompt. Hold the read pin through launch.
         let (path, file) = self.checked_file(version)?;
         #[cfg(target_os = "macos")]
-        same_file(&file, &path)?;
+        macos::launch(&path, &file, self.require(version)?)?;
+        #[cfg(windows)]
         launch(&path)?;
         drop(file);
         // The installer can still need the package after our event loop exits.
@@ -457,20 +460,6 @@ fn launch(path: &Path) -> Result<()> {
         (code, _) if code > 32 => Ok(()),
         (_, Some(1223)) => Err(CANCELLED),
         _ => Err(INSTALL),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn launch(path: &Path) -> Result<()> {
-    let status = Command::new("/usr/bin/open")
-        .args(["-a", "/System/Library/CoreServices/Installer.app"])
-        .arg(path)
-        .status()
-        .map_err(|_| INSTALL)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(INSTALL)
     }
 }
 
