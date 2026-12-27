@@ -632,7 +632,7 @@ test('macOS explicit proxy starts, fails over, persists options and never reques
   assert.equal(await button('Рабочий VPN').count(), 0)
   assert.equal(await toggle('Перехват приложений').count(), 0)
   assert.match(await page.locator('body').innerText(), /Для правил по приложениям нужен ProxyBridge 4\.3\.0/)
-  assert.match(await page.locator('body').innerText(), /WirePilotVPN\.pkg/)
+  assert.match(await page.locator('body').innerText(), /Для OpenConnect установи полный пакет WirePilot/)
   await page.evaluate(() => window.probes.push('probe_timeout'))
   await button('Проверить маршрут').click()
   await page.getByText('Работает резерв', { exact: true }).waitFor()
@@ -649,7 +649,10 @@ test('macOS explicit proxy starts, fails over, persists options and never reques
   assert.equal((await state()).autoConnect, false)
   assert.doesNotMatch(await page.locator('body').innerText(), /Windows|UAC|EXE|WinDivert|администратора/)
   await button('Справка').first().click()
-  assert.doesNotMatch(await dialog.innerText(), /Windows|UAC|EXE|WinDivert|администратора/)
+  const help = await dialog.innerText()
+  assert.match(help, /Установщик не заменяет существующую копию/)
+  assert.match(help, /ProxyBridge 4\.3\.0 вручную/)
+  assert.doesNotMatch(help, /Windows|UAC|EXE|WinDivert|администратора|WirePilotVPN\.pkg/)
   await button('Закрыть').click()
   await button('Провайдеры').click()
   await button('Добавить провайдера').click()
@@ -806,6 +809,35 @@ test('macOS hidden window halts status, process, history and diagnostic timers b
   assert.equal(await page.evaluate(() => window.networkReads), 0)
 })
 
+test('macOS distinguishes a running ProxyBridge from an unconfirmed extension launch', async (t) => {
+  const { page, button, toggle, dialog, activate } = await desktopWindow(t, {
+    mac: { interception: true },
+    plan: {
+      interceptionEnabled: false,
+      rules: [
+        { id: 1, path: '/usr/bin/curl', match: 'exact', target: 'proxy', protocol: 'tcp', enabled: true },
+      ],
+    },
+  })
+  await activate()
+  const notice = page.locator('.intercept')
+  const confirm = () => dialog.getByRole('button', { name: 'Применить правила' }).click()
+  await page.evaluate(() => (window.conflict = true))
+  await toggle('Перехват приложений').click()
+  await dialog.getByText(/разреши сетевое расширение ProxyBridge/).waitFor()
+  await confirm()
+  await notice.getByText(/Если ProxyBridge запущен отдельно/).waitFor()
+  assert.doesNotMatch(await notice.innerText(), /Proxifier|WinDivert/)
+  await page.evaluate(() => {
+    window.conflict = false
+    window.pending.apply = 'mac_bridge_start'
+  })
+  await button('Применить правила').click()
+  await confirm()
+  await notice.getByText(/сетевое расширение в системных настройках macOS/).waitFor()
+  assert.equal(await button('Остановить перехват').count(), 0)
+})
+
 test('macOS application rules use exact app or Unix paths and never send Windows selectors', async (t) => {
   const { page, button, dialog, state, calls, activate, toggle } = await desktopWindow(t, {
     mac: { interception: true },
@@ -950,7 +982,7 @@ test('macOS never substitutes another VPN or starts interception when the select
     )
     assert.match(
       await page.locator('body').innerText(),
-      ciscoError ? /состояние туннеля Cisco/ : /WirePilotVPN\.pkg/,
+      ciscoError ? /состояние туннеля Cisco/ : /Для OpenConnect установи полный пакет WirePilot/,
     )
   }
 })

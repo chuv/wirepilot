@@ -1,6 +1,6 @@
 #!/bin/bash
 # Package the VPN helper for exactly one signed application. Optionally ship
-# the app and that helper in a single non-relocatable installer.
+# the app, that helper and the signed ProxyBridge app in a single installer.
 set -euo pipefail
 [[ "$(uname -sm)" == "Darwin arm64" ]]
 installer=false
@@ -85,6 +85,7 @@ codesign --verify --deep --strict "$kit/WirePilot.app"
 [[ "$(hash_requirement "$kit/WirePilot.app")" == "$requirement" ]]
 if $installer; then
     package="WirePilot-$version-macos-arm64.pkg"
+    bash desktop/installer/macos/prepare-proxybridge.sh "$stage" "$from_source"
     root="$stage/root"
     mkdir "$root/Applications"
     chmod 755 "$root/Applications"
@@ -124,6 +125,7 @@ if $installer; then
     for script in preinstall postinstall daemon.plist payload.sha256; do
         cmp "$scripts/$script" "$stage/expanded/Scripts/$script"
     done
+    bash desktop/installer/macos/check-proxybridge.sh "$stage"
     (cd "$kit"; shasum -a 256 "$package" >> SHA256SUMS.txt)
 fi
 (

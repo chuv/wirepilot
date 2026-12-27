@@ -32,6 +32,7 @@ export CARGO_TARGET_DIR="$artifacts/desktop/target"
 cargo build --offline --release --locked --manifest-path "$manifest"
 install -m 755 "$CARGO_TARGET_DIR/release/wirepilot-desktop" "$bin/WirePilot"
 install -m 644 LICENSE THIRD_PARTY.md desktop/dist/notices.txt "$app/Contents/Resources/"
+install -m 644 desktop/installer/macos/ProxyBridge-LICENSE.md "$app/Contents/Resources/"
 for path in "$bin/"*; do lipo "$path" -verify_arch arm64; done
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"

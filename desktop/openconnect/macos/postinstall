@@ -15,6 +15,13 @@ cmp -s "$scripts/daemon.plist" "$job"
 if [[ -f "$scripts/payload.sha256" ]]; then
     (cd /; shasum -a 256 -c "$scripts/payload.sha256")
     codesign --verify --deep --strict /Applications/WirePilot.app
+    # Keep any existing installation, including versions managed by the user.
+    # Only the full installer ships this resource. Activation belongs to the user session.
+    [[ -d /Applications && ! -L /Applications ]]
+    if [[ ! -e /Applications/ProxyBridge.app && ! -L /Applications/ProxyBridge.app ]]; then
+        codesign --verify --strict --deep --all-architectures "$scripts/ProxyBridge.app"
+        (cd /Applications; umask 022; "$scripts/install-proxybridge" "$scripts/ProxyBridge.app")
+    fi
 fi
 if ! launchctl print system/dev.wirepilot.vpn >/dev/null 2>&1; then
     launchctl bootstrap system "$job"

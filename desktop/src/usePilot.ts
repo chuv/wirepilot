@@ -46,9 +46,10 @@ import {
 } from './routing'
 
 const messages: Record<string, string> = {
-  mac_bridge_unavailable: 'Нужен оригинальный ProxyBridge 4.3.0 в папке «Программы».',
+  mac_bridge_unavailable:
+    'Для правил по приложениям нужен ProxyBridge 4.3.0 в папке «Программы». Проверь версию и перезапусти WirePilot.',
   mac_bridge_start:
-    'ProxyBridge не подтвердил запуск. Проверь разрешения сетевого расширения и закрой отдельное окно ProxyBridge.',
+    'ProxyBridge не подтвердил запуск. Проверь, разрешено ли его сетевое расширение в системных настройках macOS, и повтори попытку.',
   mac_bridge_offline:
     'ProxyBridge остановился. Возможен прямой выход. Останови перехват перед повторным запуском.',
   mac_bridge_stop:
@@ -174,7 +175,8 @@ const messages: Record<string, string> = {
   oc_storage: 'Не удалось прочитать или сохранить настройки OpenConnect для этой учётной записи.',
   oc_missing: 'Сначала настрой подключение OpenConnect.',
   oc_import: 'Не удалось перенести настройки. Проверь последнее подключение в Cisco Secure Client.',
-  oc_helper: 'Установи WirePilotVPN.pkg из той же сборки и перезапусти WirePilot.',
+  oc_helper:
+    'Для OpenConnect установи полный пакет WirePilot (.pkg) и открой WirePilot из папки «Программы».',
   oc_unavailable:
     'Не удалось проверить компоненты OpenConnect. Распакуй весь комплект WirePilot в новую папку.',
   oc_busy: 'Дождись завершения операции OpenConnect.',
@@ -748,6 +750,11 @@ export function usePilot(mode: Mode, env: Environment) {
     }
   }, [native, poll, desktop, live, mac, hasVpn, bridge, visible])
   const actionError = useRef<unknown>(undefined)
+  function commandProblem(error: unknown) {
+    return mac && errorCode(error) === 'proxybridge_running'
+      ? 'Если ProxyBridge запущен отдельно, заверши его и повтори попытку. WirePilot запустит его сам.'
+      : problem(error)
+  }
   async function perform(id: string, action: () => Promise<void>) {
     if (locked.current) return false
     actionError.current = undefined
@@ -759,14 +766,15 @@ export function usePilot(mode: Mode, env: Environment) {
       return true
     } catch (e) {
       actionError.current = e
+      const message = commandProblem(e)
       if (desktop && (id === 'apply' || (bridge === 'active' && id === 'rules'))) {
         commandFailure.current = errorCode(e)
-        setBridgeProblem(problem(e))
+        setBridgeProblem(message)
       }
       if (desktop && id === 'recover') recordFault(e)
-      if (desktop && id === 'proxy') setProxyProblem(problem(e))
+      if (desktop && id === 'proxy') setProxyProblem(message)
       notify(
-        id === 'pause' && lastPlan.current === config ? 'Пауза не сохранена. ' + problem(e) : problem(e),
+        id === 'pause' && lastPlan.current === config ? 'Пауза не сохранена. ' + message : message,
         true,
         !(desktop && id === 'route' && errorCode(e).startsWith('candidate_')),
       )
@@ -890,8 +898,9 @@ export function usePilot(mode: Mode, env: Environment) {
         setBridgeProblem('')
       } catch (e) {
         commandFailure.current = errorCode(e)
-        setBridgeProblem(problem(e))
-        notify(problem(e), true)
+        const message = commandProblem(e)
+        setBridgeProblem(message)
+        notify(message, true)
       }
     }
   }

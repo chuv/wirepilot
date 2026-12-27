@@ -95,12 +95,14 @@ bash desktop/openconnect/package-macos.sh --installer --built-from-source
 
 The [packaging script](openconnect/package-macos.sh) accepts two independent options.
 
-- `--installer` adds a single `WirePilot-<version>-macos-arm64.pkg` containing the app and matching VPN helper. The script expands the finished package and checks its contents, permissions, and code signatures. Omit the option for the separate app and helper only.
+- `--installer` adds a single `WirePilot-<version>-macos-arm64.pkg` containing the app, matching VPN helper and original signed ProxyBridge app. The script expands the finished package and checks its contents, permissions, code signatures and handling of existing installations. Omit the option for the separate app and helper only.
 - `--built-from-source` invokes the [OpenConnect build script](openconnect/build-macos.sh) with `--fetch`. It verifies the source archives for OpenConnect 9.21 and OpenSSL 3.5.10 and uses the hash of the CLI compiled during this invocation. SDK and compiler versions can affect the output. Use a fresh build root if an existing CLI differs.
 
 Without `--built-from-source`, packaging requires `artifacts/oc/openconnect` to match the pinned binary hash. To build this CLI separately, run `bash desktop/openconnect/build-macos.sh --fetch` before packaging. Omitting `--fetch` uses cached sources. Investigate unexpected hash mismatches before changing a pin.
 
-The [app build script](build-macos.sh) creates `WirePilot.app` and `WirePilot.zip` in `artifacts/tmp/WirePilot-<version>-<commit>`. You can use the app as an explicit proxy without installing anything else. To intercept traffic, install [ProxyBridge 4.3.0](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) separately in `/Applications`.
+For an offline `--installer` build, place [ProxyBridge-v4.3.0-Universal-Installer.pkg](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) directly in the build root. With both flags, the [preparation script](installer/macos/prepare-proxybridge.sh) downloads it if absent. It verifies the package SHA-256, the pinned executable and the signatures of the app and extension, then extracts the bundle without running the vendor installer. The [installer check](installer/macos/check-proxybridge.sh) runs in a temporary directory.
+
+The [app build script](build-macos.sh) creates `WirePilot.app` and `WirePilot.zip` in `artifacts/tmp/WirePilot-<version>-<commit>`. The standalone ZIP supports explicit proxy use on its own. For per-app interception with that ZIP, install ProxyBridge 4.3.0 separately in `/Applications`.
 
 The finished package is in `artifacts/WirePilot-<version>`. Run `shasum -a 256 -c SHA256SUMS.txt` from that directory to verify it.
 

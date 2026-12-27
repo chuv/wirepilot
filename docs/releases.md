@@ -16,7 +16,15 @@ Both installers need administrator approval. **Neither has an OS publisher signa
 Before installing manually, disconnect the built-in VPN and quit WirePilot from the system tray or menu bar. Closing the main window can leave the app running.
 
 - **Windows.** Start WirePilot from the Start menu. Setup tries to preserve the current user’s sign-in choice, including an elevated scheduled task. If setup reports a migration warning, review the startup settings before your next sign-in. Uninstalling keeps settings and protected copies.
-- **macOS.** Open the copy in `/Applications`. If you previously ran an unpacked copy elsewhere, check your login items and shortcuts. The helper accepts the app build it was packaged with. Always replace both together using the full installer. For per-app interception, install [ProxyBridge 4.3.0](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) separately and approve its network extension.
+- **macOS.** Open the copy in `/Applications`. If you previously ran an unpacked copy elsewhere, check your login items and shortcuts. The helper accepts the app build it was packaged with. Always replace both together using the full installer.
+
+### ProxyBridge on macOS
+
+Starting with 0.7.5, the full installer adds the original signed [ProxyBridge 4.3.0](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos) to `/Applications` when `ProxyBridge.app` is absent. This works offline. Installation leaves any existing copy, other file or symbolic link at that path untouched. It also leaves `/usr/local/bin/proxybridge` alone. Updating or rolling back WirePilot leaves ProxyBridge installed.
+
+WirePilot checks the signature and the expected executable hash before offering per-app rules. If an incompatible copy is present, manage it separately and install the supported version before restarting WirePilot. Users of the 0.7.4 installer or the standalone app ZIP need to install ProxyBridge themselves for per-app interception.
+
+Quit the standalone ProxyBridge interface before using per-app rules. WirePilot starts the bundled app in command-line mode. On first use, approve the ProxyBridge extension and network configuration in macOS when prompted. Retry enabling the rules if approval took longer than the startup timeout. The explicit proxy and OpenConnect work without these approvals.
 
 ### Verify a manual download
 

@@ -13,7 +13,7 @@ WirePilot runs the transport engine in a separate process. WirePilot’s `deskto
 
 | Component | How WirePilot uses it |
 |---|---|
-| [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) | On Windows, WirePilot loads ProxyBridgeCore 4.4.0. On macOS, it uses a separate installation of ProxyBridge 4.3.0. Check the terms for the exact release that supplied the files. |
+| [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) | On Windows, WirePilot loads ProxyBridgeCore 4.4.0. The full macOS package includes the unmodified signed app and network extension from [4.3.0 for macOS](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.3.0_Macos). Its [MIT notice](desktop/installer/macos/ProxyBridge-LICENSE.md) ships in WirePilot.app/Contents/Resources. |
 | [WinDivert](https://reqrypt.org/windivert.html) | The Windows package includes the driver and DLL. Check the license and package contents for version 2.2. |
 | [OpenConnect](https://www.infradead.org/openconnect/licence.html) | A separate VPN client licensed under LGPL 2.1. The Windows build ships with third-party DLLs, including GnuTLS and Nettle. The macOS build uses [OpenSSL](https://openssl-library.org/source/license/). |
 | [Wintun](https://www.wintun.net/) | A signed DLL for Windows. The vendor's archive contains separate terms for the prebuilt DLLs. |

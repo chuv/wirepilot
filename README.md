@@ -33,8 +33,10 @@ Verify the download before running it. Neither installer has an OS publisher sig
 |---|---|---|
 | Installer filename ends in | `-windows-x64.exe` | `-macos-arm64.pkg` |
 | First launch | Approve the administrator prompt for setup, then open WirePilot from the Start menu. | Install the app and VPN helper together, then open `/Applications/WirePilot.app`. |
-| Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | For TCP interception over IPv4, install ProxyBridge 4.3.0 separately and approve its network extension. |
+| Per-app rules | TCP and UDP interception over IPv4 requires administrator privileges. The installer includes ProxyBridgeCore and WinDivert. | The full installer includes ProxyBridge 4.3.0 for TCP over IPv4. Approve its network extension and network configuration when prompted. |
 | OpenConnect | Uses a client certificate from the current user’s certificate store. | Uses a client certificate in Keychain. Always update the app and its matching helper together. |
+
+Since 0.7.5 the Mac installer adds the original signed `/Applications/ProxyBridge.app` only if that path is free. Quit a running copy before enabling per-app rules. WirePilot starts it when needed. See [existing installations](docs/releases.md#proxybridge-on-macos) if your copy is incompatible.
 
 **Check the dashboard switches before importing a server.** WirePilot may connect as soon as you add the first available server. To use only the explicit proxy, turn off interception and enter the address shown on the dashboard in your app’s proxy settings.
 

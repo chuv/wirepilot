@@ -870,7 +870,7 @@ function Dialogs({
             <Info icon={Blocks} title="Приложения">
               {p.hasInterception
                 ? 'ProxyBridge 4.3.0 применяет первое подходящее правило к TCP по IPv4. Путь .app включает вложенные процессы. UDP, IPv6 и локальные сети остаются вне перехвата. При сбое возможен прямой выход.'
-                : 'Для правил TCP по IPv4 нужен ProxyBridge 4.3.0 в папке «Программы». Заверши его и перезапусти WirePilot после установки. Без правил приложения используют обычные маршруты macOS.'}
+                : 'Если ProxyBridge нет в папке «Программы», выбери пакет WirePilot с ProxyBridge. Установщик не заменяет существующую копию. Если версия несовместима, установи оригинальный ProxyBridge 4.3.0 вручную и перезапусти WirePilot.'}
             </Info>
           ) : (
             <Info icon={Blocks} title="Правила">
@@ -884,9 +884,8 @@ function Dialogs({
             {p.mac
               ? p.env.vpn
                 ? 'Настрой рабочий VPN в отдельном разделе. При выходе из WirePilot туннель OpenConnect отключится.'
-                : p.env.cisco
-                  ? 'WirePilot управляет установленным Cisco Secure Client. Для OpenConnect установи WirePilotVPN.pkg из этого комплекта и перезапусти WirePilot.'
-                  : 'Для OpenConnect установи WirePilotVPN.pkg из этого комплекта и перезапусти WirePilot.'
+                : (p.env.cisco ? 'WirePilot управляет установленным Cisco Secure Client. ' : '') +
+                  problem('oc_helper')
               : p.desktop
                 ? 'OpenConnect работает без установки Cisco. Пока Cisco ещё доступна, можно перенести настройки её последнего подключения. Для переключения рабочего VPN останови перехват.'
                 : 'Нужны Cisco Secure Client и его служба VPN. Окно клиента можно закрыть. Корпоративные маршруты выбирает Cisco.'}
@@ -1200,7 +1199,7 @@ function Shell({ env, mode, change }: { env: Environment; mode: Mode; change: (m
                       {p.port ? ' и порт ' + p.port : ' и порт с обзора'}. Системный прокси macOS не меняется.
                     </Info>
                     <Info icon={ShieldCheck} title="Рабочий VPN">
-                      Для OpenConnect установи WirePilotVPN.pkg из этого комплекта и перезапусти WirePilot.
+                      {problem('oc_helper')}
                     </Info>
                   </section>
                 )}
@@ -1211,8 +1210,8 @@ function Shell({ env, mode, change }: { env: Environment; mode: Mode; change: (m
                 <div className="notice">
                   <Blocks size={17} />
                   <span>
-                    Для правил по приложениям нужен ProxyBridge 4.3.0. Без него укажи прокси в настройках
-                    самого приложения.
+                    {problem('mac_bridge_unavailable')} Пока можно указать прокси в настройках самого
+                    приложения.
                   </span>
                 </div>
               )}
