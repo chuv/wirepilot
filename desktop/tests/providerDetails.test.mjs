@@ -15,7 +15,7 @@ before(async () => {
 after(async () => await browser?.close())
 
 // Exercise the real packaged UI with no core, real profiles or network.
-async function open(t) {
+async function open(t, { fresh = false } = {}) {
   const page = await browser.newPage({ locale: 'ru-RU', offline: true })
   page.setDefaultTimeout(4000)
   const errors = []
@@ -27,7 +27,7 @@ async function open(t) {
     await page.close()
     assert.deepEqual(errors, [])
   })
-  await page.addInitScript(() => {
+  await page.addInitScript((fresh) => {
     const id = 'aaaaaaaa-0000-4000-8000-000000000001'
     const next = 'bbbbbbbb-0000-4000-8000-000000000002'
     const quota = { upload: 1024, download: 1024, total: 4096, expire: 2209000000, skipped: 2 }
@@ -44,13 +44,13 @@ async function open(t) {
     localStorage.setItem(
       'wirepilot.v3.monitor',
       JSON.stringify({
-        providers: [provider],
-        route: [1],
+        providers: fresh ? [] : [provider],
+        route: fresh ? [] : [1],
         auto: false,
         ciscoAuto: false,
         paths: false,
         rules: [],
-        proxyEnabled: false,
+        proxyEnabled: fresh,
         interceptionEnabled: false,
         providersReviewedVersion: 2,
         port: 2316,
@@ -58,6 +58,7 @@ async function open(t) {
     )
     window.isTauri = true
     window.calls = []
+    window.saves = []
     window.pending = []
     let preview
     let serial = 0
@@ -73,7 +74,12 @@ async function open(t) {
     window.__TAURI_INTERNALS__ = {
       invoke: async (op, args = {}) => {
         window.calls.push(op)
-        if (op === 'environment') return { core: false, live: true, cisco: false }
+        if (op === 'environment') return { core: fresh, live: true, cisco: false }
+        if (op === 'core_request') {
+          if (args.command.op === 'status') return { ok: true, listeners: [] }
+          if (args.command.op === 'bridge_status') return { ok: false, error: 'not_started' }
+          window.calls.push('unexpected_core_action')
+        }
         if (op === 'cisco_status') return { installed: false }
         if (op === 'source_metadata') return { ...quota, id: args.id }
         if (op === 'config_text') return 'synthetic-only\nsecond line'
@@ -109,11 +115,16 @@ async function open(t) {
             }
           else if (args.text === 'vpn://synthetic-only')
             preview = { kind: 'config', id: handle, servers: 1, tunnel: 'AmneziaWG', title: 'AmneziaVPN' }
+          else if (args.text === null && args.png === null && window.plainClipboard)
+            preview = { kind: 'vless', id: handle, servers: 1, plain_vless: true }
           else if (args.text === null && args.png === null)
             preview = { kind: 'vless', id: handle, servers: 1 }
           else if (args.text === null && args.png === btoa('synthetic-png'))
             preview = { kind: 'subscription', id: handle }
-          else if (args.text === 'happ://add/https://example.test/private' && args.png === null)
+          else if (
+            ['https://example.test/private', 'happ://add/https://example.test/private'].includes(args.text) &&
+            args.png === null
+          )
             preview = { kind: 'subscription', id: handle }
           else throw 'invalid_link'
           return preview
@@ -122,12 +133,31 @@ async function open(t) {
           preview = undefined
           return
         }
-        if (op === 'save_source' && Object.keys(args).length === 1) {
+        if (op === 'save_source') {
+          window.saves.push(args)
+          if (args.source === preview?.id && preview?.plain_vless) {
+            if (args.confirmPlain !== true) throw 'missing_confirmation'
+            const stored = { ...preview, id: next }
+            preview = undefined
+            nextServers = stored.servers
+            return stored
+          }
+          if (args.source === preview?.id && preview?.device_required) {
+            if (args.confirmDevice !== true) throw 'missing_confirmation'
+          } else if (Object.keys(args).length !== 1) throw Error('Unexpected save arguments')
           if (args.source === local.id) return { ...local, id: next }
           if (args.source && args.source === preview?.id) {
             const stored = { ...data, ...preview, id: next }
             preview = undefined
-            if (window.failSave) throw 'source_missing'
+            if (window.failSave) throw window.failSave
+            if (stored.kind === 'subscription' && window.plainDownload) {
+              if (window.deviceRequired && !stored.device_required) {
+                preview = { kind: 'subscription', id: 'preview:' + ++serial, device_required: true }
+                return preview
+              }
+              preview = { kind: 'subscription', id: 'preview:' + ++serial, servers: 3, plain_vless: true }
+              return preview
+            }
             nextServers = stored.servers
             return stored
           }
@@ -147,13 +177,13 @@ async function open(t) {
         throw Error('Unexpected operation')
       },
     }
-  })
+  }, fresh)
   await page.goto(pathToFileURL(resolve('dist-preview/WirePilot.html')).href, { timeout: 15000 })
   const button = (name) => page.getByRole('button', { name, exact: true })
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('wirepilot.v3.monitor')).providers)
   await button('Провайдеры').waitFor({ state: 'attached', timeout: 15000 })
   await button('Провайдеры').click()
-  await button('Сервер · Test').waitFor()
+  await button(fresh ? 'Добавить провайдера' : 'Сервер · Test').waitFor()
   return { page, button, saved }
 }
 
@@ -305,10 +335,13 @@ test('a failed download requires fresh inspection and approval before retry', as
   const { page, button, saved } = await open(t)
   await button('Добавить провайдера').click()
   await page.getByLabel('Ссылка на подписку или сервер').fill('happ://add/https://example.test/private')
-  await page.evaluate(() => (window.failSave = true))
+  await page.evaluate(() => (window.failSave = 'subscription_timeout'))
   await button('Добавить').click()
   await button('Скачать и добавить').click()
-  await page.getByRole('alert').waitFor()
+  await page
+    .getByRole('alert')
+    .filter({ hasText: /время ожидания/i })
+    .waitFor()
   assert.equal((await saved()).length, 1)
   await page.evaluate(() => (window.failSave = false))
   await button('Добавить').click()
@@ -331,6 +364,85 @@ test('one local clipboard node imports immediately using its opaque preview hand
   assert.equal(provider.source, 'Из буфера')
   assert.doesNotMatch(JSON.stringify(provider), /preview:/)
 })
+
+for (const { source, download, device } of [
+  { source: 'clipboard link', download: false },
+  { source: 'HTTPS subscription', download: true },
+  { source: 'HTTPS subscription with HWID', download: true, device: true },
+]) {
+  test(`plain VLESS ${source} requires separate consent and never starts on import`, async (t) => {
+    const { page, button, saved } = await open(t, { fresh: true })
+    await page.evaluate(
+      ({ download, device }) => {
+        window.plainDownload = download
+        window.plainClipboard = !download
+        window.deviceRequired = device
+      },
+      { download, device },
+    )
+    const dialog = page.getByRole('dialog')
+    const review = dialog.locator('.source-review')
+    const consent = review.getByRole('checkbox')
+    const submit = review.locator('button[type="submit"]')
+    const saves = () => page.evaluate(() => window.saves)
+    const expected = []
+    let serial = 0
+    async function acknowledge(warning) {
+      const handle = 'preview:' + ++serial
+      await review.filter({ hasText: warning }).waitFor()
+      await consent.waitFor()
+      assert.doesNotMatch(await dialog.innerText(), /example\.test|private|preview:/)
+      assert.equal(await consent.isChecked(), false)
+      assert.equal(await submit.isDisabled(), true)
+      await review.evaluate((form) => form.requestSubmit())
+      assert.deepEqual(await saves(), expected)
+      assert.deepEqual(await saved(), [])
+      await consent.check()
+      assert.equal(await submit.isEnabled(), true)
+      return handle
+    }
+    for (const cancel of [true, false]) {
+      await button('Добавить провайдера').click()
+      if (download) {
+        await page.getByLabel('Ссылка на подписку или сервер').fill('https://example.test/private')
+        await button('Добавить').click()
+        await button('Скачать и добавить').waitFor()
+        assert.equal(await consent.count(), 0)
+        await button('Скачать и добавить').click()
+        expected.push({ source: 'preview:' + ++serial })
+      } else await button('Добавить из буфера').click()
+      const handle = await acknowledge(device ? /HWID/i : /VLESS без TLS/i)
+      if (cancel) {
+        await page.keyboard.press('Escape')
+        await dialog.waitFor({ state: 'hidden' })
+        assert.equal(await page.evaluate(() => window.calls.includes('discard_source')), true)
+        assert.deepEqual(await saves(), expected)
+      } else {
+        let plain = handle
+        if (device) {
+          await submit.click()
+          expected.push({ source: handle, confirmDevice: true })
+          plain = await acknowledge(/VLESS без TLS/i)
+        }
+        await submit.click()
+        await dialog.waitFor({ state: 'hidden' })
+        expected.push({ source: plain, confirmPlain: true })
+      }
+    }
+    assert.deepEqual(await saves(), expected)
+    const [provider] = await saved()
+    assert.equal(provider.kind, download ? 'subscription' : 'vless')
+    assert.equal(provider.servers, download ? 3 : 1)
+    assert.equal(provider.paused, true)
+    assert.doesNotMatch(
+      await page.evaluate(() => JSON.stringify(localStorage)),
+      /example\.test|private|preview:|confirmDevice|device_required|hwid/i,
+    )
+    const calls = await page.evaluate(() => window.calls)
+    for (const op of ['choose_port', 'unexpected_core_action', 'ping_node', 'probe_candidate'])
+      assert.equal(calls.includes(op), false, op)
+  })
+}
 
 test('folder picker cancellation preserves results, only new cached profiles are preselected', async (t) => {
   const { page, button, saved } = await open(t)

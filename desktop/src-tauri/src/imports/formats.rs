@@ -3,6 +3,7 @@
 use super::{INVALID, MAX_DOCUMENT, Metadata, Payload, Result, UNSUPPORTED, clash, labels, share};
 use base64::{Engine, engine::general_purpose};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use wirepilot::Profile;
 
@@ -254,6 +255,9 @@ impl Metadata {
 }
 
 pub(super) fn protocol(node: &Value) -> &'static str {
+    if node["type"] == "vless_plain" {
+        return "VLESS · no TLS";
+    }
     if node["type"] == "wireguard" {
         return if node.get("amnezia").is_some() {
             "AmneziaWG"
@@ -522,6 +526,41 @@ struct Reader {
     wrapped: usize,
 }
 impl Reader {
+    fn new(text: &str) -> Self {
+        let mut payload = Payload {
+            kind: "config".into(),
+            ..Payload::default()
+        };
+        for line in lines(text).take(32) {
+            if let Some(comment) = comment(line.trim()) {
+                payload.metadata.header(comment);
+            }
+        }
+        Self {
+            payload,
+            count: 0,
+            skipped: 0,
+            links: HashSet::new(),
+            wrapped: 0,
+        }
+    }
+
+    fn finish(mut self, raw: &str, retain: bool) -> Result<Payload> {
+        if self.payload.nodes.is_empty() {
+            return Err(UNSUPPORTED);
+        }
+        self.payload.metadata.skipped = (self.skipped > 0).then_some(self.skipped);
+        // A management envelope may also contain credentials unrelated to the
+        // selected clients. Retain only projected client records in that case.
+        if retain
+            && self.wrapped == 0
+            && !self.payload.nodes.iter().any(|n| n["type"] == "wireguard")
+        {
+            self.payload.raw = Some(raw.into());
+        }
+        Ok(self.payload)
+    }
+
     // Labels and aliases are retained in the encrypted original. Compare the
     // full projected node, as even identical host:port pairs may use different
     // credentials, transports or TLS. Structured caches keep their own order.
@@ -662,33 +701,44 @@ fn contains_management_data(item: &Value) -> bool {
     }
 }
 
-pub(super) fn document(raw: &str) -> Result<Payload> {
+fn document_text(raw: &str) -> Result<Cow<'_, str>> {
     if raw.len() > MAX_DOCUMENT || raw.contains('\0') {
         return Err(INVALID);
     }
-    let decoded = decoded_document(raw);
-    let text = trim(decoded.as_deref().unwrap_or(raw));
-    if text.is_empty() || text.contains('\0') {
+    let text = decoded_document(raw).map_or(Cow::Borrowed(raw), Cow::Owned);
+    if trim(&text).is_empty() || text.contains('\0') {
         return Err(INVALID);
     }
+    Ok(text)
+}
+
+fn link_lines(text: &str) -> impl Iterator<Item = &str> {
+    lines(text)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && comment(s).is_none())
+}
+
+// Keep this independent of document(): every non-comment line must be an
+// explicit plaintext VLESS link. Never skip a protected or external source.
+pub(super) fn plain_document(raw: &str) -> Result<Payload> {
+    let decoded = document_text(raw)?;
+    let text = trim(&decoded);
+    let mut reader = Reader::new(text);
+    for line in link_lines(text) {
+        let (node, tag) = share::plain_node(line)?;
+        let unique = reader.links.insert(node.clone());
+        reader.push(unique.then_some((node, tag)))?;
+    }
+    reader.finish(raw, true)
+}
+
+pub(super) fn document(raw: &str) -> Result<Payload> {
+    let decoded = document_text(raw)?;
+    let text = trim(&decoded);
     if let Some(result) = super::wireguard::document(text) {
         return result;
     }
-    let mut reader = Reader {
-        payload: Payload {
-            kind: "config".into(),
-            ..Payload::default()
-        },
-        count: 0,
-        skipped: 0,
-        links: HashSet::new(),
-        wrapped: 0,
-    };
-    for line in lines(text).take(32) {
-        if let Some(comment) = comment(line.trim()) {
-            reader.payload.metadata.header(comment);
-        }
-    }
+    let mut reader = Reader::new(text);
     let text = skip_comments(text);
     let mut retain = true;
     if text.starts_with('<') {
@@ -715,28 +765,115 @@ pub(super) fn document(raw: &str) -> Result<Payload> {
         }
         reader.push(Some(share::node(text)?))?;
     } else {
-        for line in lines(text)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && comment(s).is_none())
-        {
+        for line in link_lines(text) {
             reader.link(line)?;
         }
     }
-    if reader.payload.nodes.is_empty() {
-        return Err(UNSUPPORTED);
+    reader.finish(raw, retain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+
+    const PLAIN: &str = "vless://00000000-0000-4000-8000-000000000001@192.0.2.15:8080?type=tcp&encryption=none&security=none";
+
+    #[test]
+    fn plain_vless_is_separate_from_default_imports() {
+        let link = format!("{PLAIN}#Test%20name");
+        assert!(share::node(&link).is_err());
+        assert!(document(&link).is_err());
+        let payload = plain_document(&link).unwrap();
+        assert_eq!(payload.kind, "config");
+        assert!(payload.link.is_none());
+        assert_eq!(payload.raw.as_deref(), Some(link.as_str()));
+        assert_eq!(payload.tags, ["Test name"]);
+        assert_eq!(
+            payload.nodes,
+            [json!({
+                "type":"vless_plain", "server":"192.0.2.15", "server_port":8080,
+                "uuid":"00000000-0000-4000-8000-000000000001"
+            })]
+        );
+        assert_eq!(protocol(&payload.nodes[0]), "VLESS · no TLS");
+        assert!(document(&payload.nodes[0].to_string()).is_err());
     }
-    reader.payload.metadata.skipped = (reader.skipped > 0).then_some(reader.skipped);
-    // A management envelope may also contain credentials unrelated to the
-    // selected clients. Retain only projected client records in that case.
-    if retain
-        && reader.wrapped == 0
-        && !reader
-            .payload
-            .nodes
-            .iter()
-            .any(|n| n["type"] == "wireguard")
-    {
-        reader.payload.raw = Some(raw.into());
+
+    #[test]
+    fn plain_lists_preserve_metadata_order_and_distinct_accounts() {
+        let other = format!("{PLAIN}#B")
+            .replace("000001@", "000002@")
+            .replace("type=tcp", "type=raw&flow=");
+        let body =
+            format!("#profile-title: Example VPN\r\n{PLAIN}#A\n// comment\n{PLAIN}#Alias\n{other}");
+        for raw in [
+            body.clone(),
+            STANDARD.encode(&body),
+            URL_SAFE_NO_PAD.encode(&body),
+            body.replace(&other, &STANDARD.encode(&other)),
+        ] {
+            assert!(document(&raw).is_err());
+            let payload = plain_document(&raw).unwrap();
+            assert_eq!(payload.raw.as_deref(), Some(raw.as_str()));
+            assert_eq!(payload.tags, ["A", "B"]);
+            assert_eq!(payload.nodes.len(), 2);
+            assert_eq!(payload.metadata.skipped, Some(1));
+            assert_eq!(payload.metadata.title.as_deref(), Some("Example VPN"));
+        }
     }
-    Ok(reader.payload)
+
+    #[test]
+    fn plain_import_requires_explicit_transport_and_valid_endpoint() {
+        for (old, new) in [
+            ("vless://", "svless://"),
+            (":8080", ""),
+            (":8080", ":0"),
+            (":8080", ":65536"),
+            ("192.0.2.15", "127.0.0.1"),
+            ("000001@", "bad@"),
+            ("type=tcp&", ""),
+            ("type=tcp", "type=ws"),
+            ("encryption=none&", ""),
+            ("encryption=none", "encryption=auto"),
+            ("&security=none", ""),
+            ("security=none", "security=tls"),
+            ("security=none", "security=reality"),
+        ] {
+            assert!(plain_document(&PLAIN.replace(old, new)).is_err());
+        }
+        for option in [
+            "flow=xtls-rprx-vision",
+            "allowInsecure=1",
+            "sni=example.test",
+            "security=none",
+            "TYPE=raw",
+            "unknown=",
+        ] {
+            assert!(plain_document(&format!("{PLAIN}&{option}")).is_err());
+        }
+    }
+
+    #[test]
+    fn plain_lists_reject_mixed_protocols_and_invalid_entries_as_a_whole() {
+        for other in [
+            "https://example.test/sub/demo",
+            "hy2://test@192.0.2.5",
+            "trojan://synthetic@192.0.2.4:443",
+            "unrecognized",
+            &PLAIN.replace("security=none", "security=tls"),
+            &STANDARD.encode("https://example.test/sub/demo"),
+        ] {
+            let body = format!("{PLAIN}\n{other}");
+            assert!(plain_document(&body).is_err());
+            assert!(plain_document(&STANDARD.encode(body)).is_err());
+        }
+        assert!(plain_document("# empty\n// comment").is_err());
+        assert!(plain_document(&format!("{PLAIN}\0")).is_err());
+        assert!(
+            plain_document(&format!("{PLAIN}#{}", "x".repeat(super::super::MAX_LINK))).is_err()
+        );
+        assert!(plain_document(&format!("{PLAIN}\n").repeat(MAX_NODES + 1)).is_err());
+        assert!(plain_document(&format!("{PLAIN}\n#{}", "x".repeat(MAX_DOCUMENT))).is_err());
+    }
 }

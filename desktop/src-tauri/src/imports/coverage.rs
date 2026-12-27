@@ -280,7 +280,14 @@ fn hy2_and_vless_are_read_from_one_hiddify_record_with_sqlite_counters() {
     assert_eq!(public["total"], 30);
     assert_eq!(public["expire"], 1704067200);
     assert!(public.get("skipped").is_none());
-    let id = vault::write(&dir, &payload.resolve().unwrap()).unwrap().id;
+    let id = vault::write(
+        &dir,
+        &payload
+            .resolve(&dir, false, |_, _| panic!("cached import should not fetch"))
+            .unwrap(),
+    )
+    .unwrap()
+    .id;
     let nodes = catalog(&dir, &id).unwrap();
     assert_eq!(nodes[28].protocol, "Hysteria2");
     assert_eq!(nodes[28].country.as_deref(), Some("fi"));
@@ -517,6 +524,7 @@ fn pinned_sing_box_schema_check() {
     std::io::copy(&mut file, &mut digest).unwrap();
     assert_eq!(format!("{:x}", digest.finalize()), expected.trim());
     let mut rows = formats::document(YAML).unwrap().nodes;
+    rows.extend(formats::plain_document(PLAIN_LINK).unwrap().nodes);
     rows.extend(formats::document(&wg_endpoint().to_string()).unwrap().nodes);
     rows.extend(formats::document(&outline().to_string()).unwrap().nodes);
     rows.extend(formats::document(&xray().to_string()).unwrap().nodes);

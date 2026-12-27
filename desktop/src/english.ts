@@ -1200,6 +1200,50 @@ export const english = {
   'Некоторые профили Clash Verge Rev недоступны. Попробуй экспорт YAML.':
     'Some Clash Verge Rev profiles are unavailable. Try a YAML export.',
   'Не удалось распознать формат или протокол провайдера.': 'Unrecognized provider format or protocol.',
+  'VLESS без TLS': 'VLESS without TLS',
+  'Идентификатор доступа передаётся открыто. Его могут перехватить и использовать для подключения. Запроси у провайдера VLESS с TLS или REALITY.':
+    'Your access ID is sent in plain text. Anyone who intercepts it can use it to connect. Ask your provider for VLESS with TLS or REALITY.',
+  'Понимаю риск. Сохранить провайдера на паузе.': 'I understand the risk. Save this provider as paused.',
+  'Провайдер добавлен на паузе. Включи его вручную в списке провайдеров.':
+    'Provider saved as paused. Enable it manually in the providers list.',
+  'Не удалось получить публичный адрес сервера подписки. Проверь DNS и адрес ссылки.':
+    'Couldn’t resolve the subscription server to a public address. Check your DNS settings and the link.',
+  'Не удалось подключиться к серверу подписки. Проверь адрес и порт.':
+    'Couldn’t connect to the subscription server. Check the address and port.',
+  'Истекло время ожидания ответа от сервера подписки. Попробуй позже или из другой сети.':
+    'The subscription request timed out. Try again later or from another network.',
+  'Не удалось установить защищённое соединение с сервером подписки. Проверь адрес и сертификат у провайдера.':
+    'Couldn’t establish a secure connection to the subscription server. Ask your provider to check the address and certificate.',
+  'Сервер отклонил запрос. Проверь у провайдера доступ к подписке и лимит устройств.':
+    'The server denied access. Check your subscription and device limit with your provider.',
+  'Подписка по этой ссылке не найдена. Запроси новую ссылку у провайдера.':
+    'Subscription not found. Ask your provider for a new link.',
+  'Сервер подписки вернул ошибку HTTP. Попробуй позже.':
+    'The subscription server returned an HTTP error. Try again later.',
+  'Сервер перенаправляет запрос. Вставь прямую HTTPS-ссылку на подписку.':
+    'The server redirected the request. Paste a direct HTTPS subscription link.',
+  'Ответ сервера подписки превышает допустимый размер.': 'The subscription response exceeds the size limit.',
+  'Сервер вернул веб-страницу. Скопируй у провайдера прямую ссылку на подписку.':
+    'The server returned a web page. Copy the direct subscription link from your provider.',
+  'Сервер вернул пустую подписку. Проверь доступ у провайдера.':
+    'The server returned an empty subscription. Check your access with your provider.',
+  'Добавляй HTTPS-подписки по одной, отдельно от ссылок на серверы.':
+    'Add each HTTPS subscription separately from other subscriptions and server links.',
+  'Для VLESS без TLS нужно отдельное подтверждение. Добавь ссылку как нового провайдера.':
+    'VLESS without TLS requires separate confirmation. Add the link as a new provider.',
+  'Провайдер требует идентификатор устройства (HWID)': 'This provider requires a device ID (HWID)',
+  'WirePilot создаст для этого сервера постоянный ID без серийного номера компьютера. Регистрация может занять место в лимите устройств даже при отмене импорта.':
+    'WirePilot creates a stable ID for this server without using the computer’s serial number. Registration may count toward your device limit even if you cancel the import.',
+  'Отправлять ID при загрузке и обновлении этой подписки.':
+    'Send the ID when downloading or refreshing this subscription.',
+  'Не удалось прочитать или сохранить ID устройства. Проверь доступ к папке данных WirePilot.':
+    'Couldn’t read or save the device ID. Check access to the WirePilot data folder.',
+  'Провайдер требует HWID. Добавь HTTPS-ссылку отдельно и подтверди отправку ID устройства.':
+    'This provider requires an HWID. Add the HTTPS link separately and confirm sharing a device ID.',
+  'Провайдер не принял ID устройства WirePilot. Уточни условия доступа у провайдера.':
+    'The provider did not accept the WirePilot device ID. Check the access requirements with your provider.',
+  'Достигнут лимит устройств. Удали неиспользуемое устройство в кабинете провайдера или обратись в поддержку.':
+    'Device limit reached. Remove an unused device in your provider account or contact support.',
   'Не удалось загрузить подписку. Проверь ссылку и доступ к провайдеру.':
     'Couldn’t download the subscription. Check the link and make sure the provider is reachable.',
   'Не удалось открыть локальный прокси. Проверь доступность порта.':

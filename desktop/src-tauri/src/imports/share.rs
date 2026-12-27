@@ -275,8 +275,7 @@ fn quic_preferences(raw: &str) -> Result<()> {
     Err(UNSUPPORTED)
 }
 
-pub(super) fn node(link: &str) -> Result<(Value, String)> {
-    let link = link.trim();
+fn split_link(link: &str) -> Result<(&str, &str)> {
     let body = link.split('#').next().unwrap_or_default();
     if link.len() > MAX_LINK
         || link.contains(" -> ")
@@ -286,7 +285,58 @@ pub(super) fn node(link: &str) -> Result<(Value, String)> {
     {
         return Err(INVALID);
     }
-    let (scheme, tail) = body.split_once("://").ok_or(INVALID)?;
+    body.split_once("://").ok_or(INVALID)
+}
+
+fn endpoint(raw: &str) -> Result<(String, Option<u16>)> {
+    let endpoint = raw.strip_suffix('/').unwrap_or(raw);
+    if endpoint.is_empty()
+        || endpoint.contains(['/', '\\', '@', '#', '?', '%'])
+        || endpoint.ends_with(':')
+    {
+        return Err(INVALID);
+    }
+    let addr = url::Url::parse(&format!("proxy://{endpoint}")).map_err(|_| INVALID)?;
+    let host = match addr.host().ok_or(INVALID)? {
+        url::Host::Ipv6(ip) => ip.to_string(),
+        host => host.to_string(),
+    };
+    Ok((host, addr.port()))
+}
+
+// Restricted to the separate, explicitly authorized import path. Missing
+// transport settings must never be treated as a request to disable TLS.
+pub(super) fn plain_node(link: &str) -> Result<(Value, String)> {
+    let link = link.trim();
+    let (scheme, tail) = split_link(link)?;
+    if !scheme.eq_ignore_ascii_case("vless") {
+        return Err(UNSUPPORTED);
+    }
+    let (authority, query) = tail.split_once('?').ok_or(UNSUPPORTED)?;
+    let (user, server) = authority.split_once('@').ok_or(INVALID)?;
+    let (host, port) = endpoint(server)?;
+    let mut params = Params::parse(query)?;
+    if params.take("encryption") != "none"
+        || params.take("security") != "none"
+        || !matches!(params.take("type").as_str(), "tcp" | "raw")
+        || !params.take("flow").is_empty()
+        || !params.0.is_empty()
+    {
+        return Err(UNSUPPORTED);
+    }
+    let node = json!({
+        "type":"vless_plain", "server":host,
+        "server_port":port.ok_or(INVALID)?, "uuid":unescape(user)?
+    });
+    if !wirepilot::Profile::valid_provider(&node) {
+        return Err(INVALID);
+    }
+    Ok((node, link_label(link)))
+}
+
+pub(super) fn node(link: &str) -> Result<(Value, String)> {
+    let link = link.trim();
+    let (scheme, tail) = split_link(link)?;
     let scheme = scheme.to_ascii_lowercase();
     let scheme = match scheme.as_str() {
         "svless" => "vless",
@@ -309,31 +359,16 @@ pub(super) fn node(link: &str) -> Result<(Value, String)> {
     let (authority, query) = tail.split_once('?').unwrap_or((tail, ""));
     let mut params = Params::parse(query)?;
     let legacy_ss;
-    let (raw_user, endpoint) = if scheme == "ss" && !authority.contains('@') {
+    let (raw_user, server) = if scheme == "ss" && !authority.contains('@') {
         legacy_ss = formats::decode(authority).ok_or(INVALID)?;
         legacy_ss.rsplit_once('@').ok_or(INVALID)?
     } else {
-        let (user, server) = authority.split_once('@').ok_or(INVALID)?;
-        if server.contains('@') {
-            return Err(INVALID);
-        }
-        (user, server)
+        authority.split_once('@').ok_or(INVALID)?
     };
-    let endpoint = endpoint.strip_suffix('/').unwrap_or(endpoint);
-    if endpoint.is_empty()
-        || endpoint.contains(['/', '\\', '@', '#', '?', '%'])
-        || endpoint.ends_with(':')
-    {
-        return Err(INVALID);
-    }
-    let addr = url::Url::parse(&format!("proxy://{endpoint}")).map_err(|_| INVALID)?;
-    let host = match addr.host().ok_or(INVALID)? {
-        url::Host::Ipv6(ip) => ip.to_string(),
-        host => host.to_string(),
-    };
+    let (host, port) = endpoint(server)?;
     // Hiddify defaults an omitted port to 443. A trailing colon, a
     // malformed port or zero is never interpreted as an omitted port.
-    let port = addr.port().unwrap_or(443);
+    let port = port.unwrap_or(443);
     let user = if scheme == "ss" && !authority.contains('@') {
         raw_user.into()
     } else {

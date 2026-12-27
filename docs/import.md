@@ -21,6 +21,22 @@ A client may use a different storage layout. If its profiles are missing, try se
 
 WirePilot stores an independent encrypted copy of each selected record. Editing or deleting the original client configuration has no effect on a saved provider. A copied subscription retains its own HTTPS URL for manual refresh. Refresh contacts the provider directly and may count as a device activation. Changes made by the provider, including revocation, still apply. Refreshing a subscription can replace local edits. Failed downloads, HTML pages and empty results leave the saved servers in place.
 
+### Subscription downloads
+
+Add each HTTPS subscription separately. A list of server links is a local document. WirePilot never follows additional subscription URLs found inside it. If the download fails, the error distinguishes timeouts, certificate problems, access restrictions, invalid responses and device limits. A timeout alone does not establish that the subscription has expired.
+
+Some providers require a [device ID (HWID)](https://docs.rw/features/hwid-device-limit/). WirePilot sends the first request without an ID. If the server explicitly requests one, you can approve a second request or cancel. Registration can use a device slot even if you cancel later. An account at its limit may require removing an old device through the provider.
+
+- The ID comes from a random local seed and the HTTPS origin (host and port). WirePilot does not read hardware serial numbers. Links on the same origin share an ID, even when a subscription token changes.
+- Approval applies to this subscription and its manual refreshes. The ID stays stable across app updates while the local data remains intact. Removing a local subscription does not unregister the device with the provider.
+- If an imported client record or a previously saved subscription starts requiring an ID, add the HTTPS link separately to review the request.
+
+### VLESS without TLS
+
+Prefer TLS or REALITY. With unencrypted VLESS over TCP, the [access ID is sent in the request header](https://github.com/XTLS/Xray-core/blob/main/proxy/vless/encoding/encoding.go). Anyone who captures it can use it to connect. HTTPS protects the subscription download only.
+
+WirePilot recognizes an explicit VLESS link with a port, `type=tcp` or `type=raw`, `encryption=none` and `security=none`. Paste it directly or import a list of these links, including a Base64 subscription. Review the warning before saving. The provider starts paused, so enable it manually when ready. Mixed lists keep compatible protected alternatives and skip unencrypted VLESS entries. Editing or refreshing a protected provider cannot switch it to unencrypted VLESS.
+
 ## Application rules
 
 Use **Applications → Import rules → Find on this computer**. Select a saved profile, review its applications and routes, then add the checked entries. WirePilot appends independent rules in order. Editing or removing the original profile has no effect after import. A second search never updates your saved rules automatically. All proxy rules use the WirePilot provider queue. Proxy addresses, credentials and provider lists stay in the source app.

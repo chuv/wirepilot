@@ -9,6 +9,12 @@ const URL: &str = concat!(
     "pbk=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE&sid=00&spx=%2F#test"
 );
 
+const PLAIN_LINK: &str = concat!(
+    "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:8080?",
+    "type=tcp&encryption=none&security=none#Test"
+);
+static PREVIEW_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn temporary_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("wirepilot test #{}", Uuid::new_v4()));
     fs::create_dir(&dir).unwrap();
@@ -351,6 +357,7 @@ fn mac_vault_rejects_redirected_paths_before_keychain_access() {
 #[test]
 #[ignore = "Requires an isolated macOS test account with an unlocked Keychain"]
 fn mac_keychain_binds_large_records_to_their_identity_and_scope() {
+    let _guard = PREVIEW_TEST.lock().unwrap();
     use std::os::unix::fs::PermissionsExt;
     let dir = temporary_dir();
     let record = save(&dir, inspect(Some(URL.into()), None).unwrap().id).unwrap();
@@ -641,6 +648,7 @@ fn shared_links_decode_only_the_envelope_and_never_execute_commands() {
 #[cfg(windows)]
 #[test]
 fn preview_requires_confirmation_and_clones_the_selected_version() {
+    let _guard = PREVIEW_TEST.lock().unwrap();
     let dir = temporary_dir();
     let preview = inspect(Some(URL.into()), None).unwrap();
     assert_eq!(preview.servers, Some(1));
@@ -658,4 +666,174 @@ fn preview_requires_confirmation_and_clones_the_selected_version() {
     assert!(input::take(&cancel.id).is_err());
     remove(&dir, &stored.id).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn plain_download_requires_a_new_preview_and_cannot_replace_a_protected_provider() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let _guard = PREVIEW_TEST.lock().unwrap();
+    let dir = temporary_dir();
+    let sub = "https://example.test/sub/synthetic";
+    let mixed = format!("{sub}\n{PLAIN_LINK}\nhttps://example.test:8443/sub/example");
+    assert_eq!(
+        inspect(Some(mixed), None).err(),
+        Some("separate_subscriptions")
+    );
+    let first = inspect(Some(sub.into()), None).unwrap();
+    assert!(!first.plain_vless);
+    // A caller cannot give consent ahead of time, before seeing the response.
+    assert_eq!(
+        confirm_plain(&dir, &first.id).err(),
+        Some("plain_vless_review")
+    );
+    assert!(input::take(&first.id).is_err());
+    let source = Payload::parse(sub).unwrap();
+    let text = (1..=3)
+        .map(|i| PLAIN_LINK.replace("192.0.2.1", &format!("192.0.2.{i}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = STANDARD.encode(&text);
+    let secure = source.replaced(URL).unwrap();
+    assert_eq!(secure.replaced(&body).err(), Some("plain_vless_review"));
+    assert_eq!(source.replaced(&body).err(), Some("plain_vless_review"));
+    let regular = secure.replaced(&format!("{URL}\n{PLAIN_LINK}")).unwrap();
+    assert_eq!(regular.nodes, secure.nodes);
+    assert_eq!(regular.metadata.skipped, Some(1));
+    let downloaded = source.with_document(&body, true).unwrap();
+    assert!(downloaded.plain_vless());
+    assert_eq!(downloaded.link, source.link);
+    assert_eq!(downloaded.kind, "subscription");
+    let edited = downloaded.replaced(PLAIN_LINK).unwrap();
+    assert!(edited.plain_vless());
+    let upgraded = edited.replaced(URL).unwrap();
+    assert!(!upgraded.plain_vless());
+    assert!(upgraded.replaced(PLAIN_LINK).is_err());
+    let preview = input::preview(downloaded).unwrap();
+    assert!(preview.plain_vless);
+    assert_eq!(preview.servers, Some(3));
+    let public = serde_json::to_string(&preview).unwrap();
+    assert!(
+        !public.contains("192.0.2.")
+            && !public.contains("example.test")
+            && !public.contains("00000000-")
+    );
+    // The ordinary save path can't use this handle.
+    assert_eq!(
+        save(&dir, preview.id.clone()).err(),
+        Some("plain_vless_review")
+    );
+    assert!(confirm_plain(&dir, &preview.id).is_err());
+    let manual = inspect(Some(PLAIN_LINK.into()), None).unwrap();
+    assert_eq!(manual.kind, "vless");
+    assert!(manual.plain_vless);
+    discard(&manual.id);
+    assert!(confirm_plain(&dir, &manual.id).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+    #[cfg(windows)]
+    for download in [false, true] {
+        let preview = if download {
+            input::preview(source.with_document(&body, true).unwrap()).unwrap()
+        } else {
+            inspect(Some(PLAIN_LINK.into()), None).unwrap()
+        };
+        let saved = confirm_plain(&dir, &preview.id).unwrap();
+        assert!(saved.plain_vless);
+        assert!(confirm_plain(&dir, &preview.id).is_err());
+        assert_eq!(saved.servers, preview.servers);
+        assert_eq!(
+            config_text(&dir, &saved.id).unwrap(),
+            if saved.kind == "vless" {
+                PLAIN_LINK
+            } else {
+                &text
+            }
+        );
+        let nodes = catalog(&dir, &saved.id).unwrap();
+        assert_eq!(nodes.len(), saved.servers.unwrap());
+        assert!(nodes.iter().all(|n| n.protocol == "VLESS · no TLS"));
+        remove(&dir, &saved.id).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn device_challenge_is_one_shot_scoped_to_the_origin_and_independent_of_plain_consent() {
+    let _guard = PREVIEW_TEST.lock().unwrap();
+    let dir = temporary_dir();
+    let url = "https://unit.test/sub/example";
+    let challenge = || {
+        Payload::parse(url)
+            .unwrap()
+            .resolve(&dir, true, |link, id| {
+                assert!(link == url && id.is_none());
+                Err("subscription_hwid_required")
+            })
+            .unwrap()
+    };
+    let initial = inspect(Some(url.to_owned()), None).unwrap();
+    assert!(confirm_device(&dir, &initial.id).is_err());
+    let pending = input::preview(challenge()).unwrap();
+    assert!(pending.device_required && !pending.plain_vless);
+    assert_eq!(
+        save(&dir, pending.id.clone()).err(),
+        Some("subscription_hwid_required")
+    );
+    assert!(confirm_device(&dir, &pending.id).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+    let mut first_id = String::new();
+    let downloaded = challenge()
+        .resolve(&dir, true, |_, id| {
+            first_id = id.unwrap().to_string();
+            Ok((URL.into(), Metadata::default()))
+        })
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert!(downloaded.use_device && !downloaded.device_required());
+    let json = serde_json::to_string(&downloaded).unwrap();
+    assert!(!json.contains(&first_id));
+    let restored: Payload = serde_json::from_str(&json).unwrap();
+    let refreshed = restored
+        .fetched(&dir, false, |_, id| {
+            assert!(id == Some(first_id.as_str()));
+            Ok((URL.into(), Metadata::default()))
+        })
+        .unwrap();
+    assert!(refreshed.use_device);
+    assert!(refreshed.replaced(URL).unwrap().use_device);
+    assert_eq!(
+        refreshed
+            .fetched(&dir, false, |_, _| Err("subscription_hwid_required"))
+            .err(),
+        Some("subscription_device_rejected")
+    );
+    assert_eq!(
+        refreshed
+            .fetched(&dir, false, |_, _| Ok((
+                PLAIN_LINK.into(),
+                Metadata::default()
+            )))
+            .err(),
+        Some("plain_vless_review")
+    );
+    let plain = challenge()
+        .resolve(&dir, true, |_, id| {
+            assert!(id == Some(first_id.as_str()));
+            Ok((PLAIN_LINK.into(), Metadata::default()))
+        })
+        .unwrap();
+    let review = input::preview(plain).unwrap();
+    assert!(!review.device_required && review.plain_vless);
+    assert!(confirm_device(&dir, &review.id).is_err());
+    let original = Payload::parse(url)
+        .unwrap()
+        .resolve(&dir, true, |_, id| {
+            assert!(id.is_none());
+            Ok((URL.into(), Metadata::default()))
+        })
+        .unwrap();
+    assert!(!original.use_device);
+    fs::remove_dir_all(dir).unwrap();
 }

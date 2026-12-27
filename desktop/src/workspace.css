@@ -85,6 +85,26 @@ dialog:has(.quick-profile, .found-profiles) {
   font-size: 13px;
   line-height: 1.55;
 }
+.source-review .import-warning {
+  display: grid;
+  gap: 5px;
+  color: #f2d5a5;
+  background: #302921;
+  border-color: #5b4730;
+  line-height: 1.5;
+}
+.source-review .import-consent {
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  cursor: pointer;
+}
+.import-consent input {
+  width: 17px;
+  height: 17px;
+  margin: 1px 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
 .found-profiles .source-list {
   max-height: clamp(150px, calc(100dvh - 396px), 380px);
 }

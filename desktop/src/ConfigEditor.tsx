@@ -16,6 +16,8 @@ export interface Stored extends Quota {
   origin?: string
   title?: string
   tunnel?: string
+  plain_vless?: boolean
+  device_required?: boolean
   interval_hours?: number
   refreshed_at?: number
 }

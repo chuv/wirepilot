@@ -329,10 +329,21 @@ fn source_dir(app: &AppHandle) -> Result<std::path::PathBuf> {
 }
 
 #[tauri::command]
-async fn save_source(app: AppHandle, source: String) -> Result<imports::Stored> {
+async fn save_source(
+    app: AppHandle,
+    source: String,
+    confirm_plain: Option<bool>,
+    confirm_device: Option<bool>,
+) -> Result<imports::Stored> {
     blocking(move || {
         let started = std::time::Instant::now();
-        let result = imports::save(&source_dir(&app)?, source);
+        let dir = source_dir(&app)?;
+        let result = match (confirm_plain == Some(true), confirm_device == Some(true)) {
+            (true, false) => imports::confirm_plain(&dir, &source),
+            (false, true) => imports::confirm_device(&dir, &source),
+            (false, false) => imports::save(&dir, source),
+            (true, true) => Err("source_missing"),
+        };
         diagnostics::Entry::new("import_source", started)
             .outcome(result.as_ref().err().copied())
             .write(&app);

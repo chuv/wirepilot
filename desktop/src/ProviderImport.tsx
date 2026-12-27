@@ -134,6 +134,9 @@ export function ProviderImport({ pilot: p, close }: Props) {
   const [link, setLink] = useState('')
   const [discovery, setDiscovery] = useState<Discovery>()
   const [preview, setPreview] = useState<Preview>()
+  const [acceptedPreview, setAcceptedPreview] = useState<string>()
+  const needsConsent =
+    (preview?.value.plain_vless || preview?.value.device_required) && acceptedPreview !== preview.value.id
   const pending = useRef<string>(undefined)
   function discard() {
     const id = pending.current
@@ -243,7 +246,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
     return from === 'clipboard' || pickedFile ? t('Из буфера') : t('По ссылке')
   }
   async function add(from: Input | 'found') {
-    if (busy || (from === 'found' ? !selected.length || over : full)) return
+    if (busy || needsConsent || (from === 'found' ? !selected.length || over : full)) return
     setActivity(from)
     setError('')
     const created: string[] = [],
@@ -261,7 +264,11 @@ export function ProviderImport({ pilot: p, close }: Props) {
         if (
           !demo &&
           !preview &&
-          (value.kind === 'subscription' || value.servers !== 1 || value.skipped || value.tunnel)
+          (value.kind === 'subscription' ||
+            value.servers !== 1 ||
+            value.skipped ||
+            value.tunnel ||
+            value.plain_vless)
         ) {
           pending.current = value.id
           setPreview({ from, value })
@@ -273,7 +280,22 @@ export function ProviderImport({ pilot: p, close }: Props) {
       }
       for (const { value, src } of choices) {
         const old = src && existing(src)
-        const stored: Stored = demo ? value : await invoke('save_source', { source: value.id })
+        const stored: Stored = demo
+          ? value
+          : await invoke('save_source', {
+              source: value.id,
+              ...(value.plain_vless && acceptedPreview === value.id ? { confirmPlain: true } : {}),
+              ...(value.device_required && acceptedPreview === value.id ? { confirmDevice: true } : {}),
+            })
+        if (!demo && stored.id?.startsWith('preview:')) {
+          const device = stored.device_required && linkOnly(stored) && !value.device_required
+          const plain = stored.plain_vless && stored.servers
+          if (from === 'found' || !linkOnly(value) || (!device && !plain)) throw Error('source_missing')
+          pending.current = stored.id
+          setPreview({ from, value: stored })
+          setActivity(undefined)
+          return
+        }
         if (!demo) {
           if (!stored.id || providers.some((x) => x.sourceId === stored.id) || created.includes(stored.id))
             throw Error('vault_failed')
@@ -286,7 +308,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
           !(p.mac && /^V2rayU \d+(?: \(\d+\))?$/i.test(old.title))
         const row: Provider = {
           id: old?.id ?? nextId(next),
-          paused: old?.paused,
+          paused: stored.plain_vless ? true : old?.paused,
           secureDns: old?.secureDns,
           systemDns: old?.systemDns,
           title: keepName
@@ -345,6 +367,8 @@ export function ProviderImport({ pilot: p, close }: Props) {
     }
     const removed = await cleanup(replaced)
     if (!removed) p.notify(t('Провайдеры обновлены. Не удалось удалить старую зашифрованную копию.'), true)
+    else if (preview?.value.plain_vless)
+      p.notify(t('Провайдер добавлен на паузе. Включи его вручную в списке провайдеров.'))
     else if (skipped) p.notify(t('Импорт завершён. Пропущено серверов —') + ' ' + skipped, true)
     else if (reset)
       p.notify(t('Прежний сервер не найден. Проверь выбор сервера у обновлённых провайдеров.'), true)
@@ -423,15 +447,52 @@ export function ProviderImport({ pilot: p, close }: Props) {
               {t('. Добавятся только совместимые.')}
             </small>
           )}
-          {download && (
+          {download && !value.device_required && (
             <p>
               {t(
                 'WirePilot загрузит совместимые серверы и сохранит ссылку для обновлений. Провайдер может учесть устройство уже при первой загрузке.',
               )}
             </p>
           )}
-          {startup}
-          {p.desktop && <small>{autoDnsHint()}</small>}
+          {value.device_required || value.plain_vless ? (
+            <>
+              {value.device_required ? (
+                <div className="notice import-warning">
+                  <strong>{t('Провайдер требует идентификатор устройства (HWID)')}</strong>
+                  <span>
+                    {t(
+                      'WirePilot создаст для этого сервера постоянный ID без серийного номера компьютера. Регистрация может занять место в лимите устройств даже при отмене импорта.',
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <div className="notice import-warning">
+                  <strong>{t('VLESS без TLS')}</strong>
+                  <span>
+                    {t(
+                      'Идентификатор доступа передаётся открыто. Его могут перехватить и использовать для подключения. Запроси у провайдера VLESS с TLS или REALITY.',
+                    )}
+                  </span>
+                </div>
+              )}
+              <label className="import-consent">
+                <input
+                  type="checkbox"
+                  required
+                  disabled={busy}
+                  checked={!needsConsent}
+                  onChange={(e) => setAcceptedPreview(e.target.checked ? value.id : undefined)}
+                />
+                {value.device_required
+                  ? t('Отправлять ID при загрузке и обновлении этой подписки.')
+                  : t('Понимаю риск. Сохранить провайдера на паузе.')}
+              </label>
+            </>
+          ) : (
+            startup
+          )}
+          {value.device_required && startup}
+          {p.desktop && !value.plain_vless && !value.device_required && <small>{autoDnsHint()}</small>}
           <footer>
             <button
               type="button"
@@ -444,7 +505,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
             >
               {t('Назад')}
             </button>
-            <button type="submit" className="primary" disabled={busy}>
+            <button type="submit" className="primary" disabled={busy || needsConsent}>
               {busy ? t('Добавляю…') : download ? t('Скачать и добавить') : t('Импортировать')}
             </button>
           </footer>

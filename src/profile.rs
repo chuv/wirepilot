@@ -24,6 +24,13 @@ fn read_protocol<'de, D: Deserializer<'de>>(input: D) -> Result<Protocol, D::Err
 enum Protocol {
     Node(Box<node::Node>),
     Wireguard(Box<wireguard::Tunnel>),
+    // Missing TLS settings on a protected profile must never select this variant.
+    #[serde(rename = "vless_plain")]
+    VlessPlain {
+        server: String,
+        server_port: u16,
+        uuid: String,
+    },
     Vless {
         server: String,
         server_port: u16,
@@ -73,14 +80,22 @@ fn valid_key(key: &str) -> bool {
 }
 
 fn vless(server: &str, port: u16, uuid: &str) -> Result<Value, &'static str> {
-    if port == 0 || uuid.len() != 36 || !Uuid::parse_str(uuid).is_ok_and(|id| !id.is_nil()) {
+    if !valid_server(server)
+        || port == 0
+        || uuid.len() != 36
+        || !Uuid::parse_str(uuid).is_ok_and(|id| !id.is_nil())
+    {
         return Err(INVALID);
     }
-    Ok(json!({
-        "type": "vless", "tag": "profile", "network": "tcp",
+    let mut out = json!({
+        "type": "vless", "tag": "profile",
         "server": server, "server_port": port, "uuid": uuid,
         "packet_encoding": "xudp"
-    }))
+    });
+    if !cfg!(feature = "desktop") {
+        out["network"] = json!("tcp");
+    }
+    Ok(out)
 }
 
 impl Profile {
@@ -91,7 +106,7 @@ impl Profile {
         // below the manager's 32 KiB JSON line, including the command itself.
         let limit = match value["type"].as_str() {
             Some("wireguard") => 30 * 1024,
-            Some("vless" | "node") => 7168,
+            Some("vless" | "vless_plain" | "node") => 7168,
             _ => return false,
         };
         value.is_object()
@@ -137,6 +152,11 @@ impl Profile {
         let outbound = match &self.0 {
             Protocol::Node(node) => node.render()?,
             Protocol::Wireguard(tunnel) => tunnel.render()?,
+            Protocol::VlessPlain {
+                server,
+                server_port,
+                uuid,
+            } => vless(server, *server_port, uuid)?,
             Protocol::Vless {
                 server,
                 server_port,
@@ -147,8 +167,7 @@ impl Profile {
                 fingerprint,
                 flow,
             } => {
-                if !valid_server(server)
-                    || !dns_name(server_name)
+                if !dns_name(server_name)
                     || !valid_key(public_key)
                     || short_id.len() > 16
                     || !short_id.len().is_multiple_of(2)
@@ -162,8 +181,6 @@ impl Profile {
                     return Err(INVALID);
                 }
                 let mut out = vless(server, *server_port, uuid)?;
-                #[cfg(feature = "desktop")]
-                out.as_object_mut().unwrap().remove("network");
                 if !flow.is_empty() {
                     out["flow"] = json!(flow);
                 }
@@ -255,6 +272,13 @@ mod tests {
         })
     }
 
+    fn plain_vless() -> Value {
+        json!({
+            "type": "vless_plain", "server": "192.0.2.1", "server_port": 8443,
+            "uuid": Uuid::from_u128(42).to_string()
+        })
+    }
+
     #[cfg(feature = "desktop")]
     fn typed_reality() -> Value {
         let source = sample();
@@ -336,6 +360,54 @@ mod tests {
         let mut bad = sample();
         bad["flow"] = json!("invalid");
         assert!(!crate::validate_vless(bad));
+    }
+
+    #[test]
+    fn explicit_plain_vless_renders_only_the_requested_endpoint() {
+        let input = plain_vless();
+        assert!(Profile::valid_provider(&input));
+        assert!(!crate::validate_vless(input.clone()));
+        let mut expected = json!({
+            "type":"vless", "tag":"profile", "server":input["server"],
+            "server_port":8443, "uuid":input["uuid"], "packet_encoding":"xudp"
+        });
+        if !cfg!(feature = "desktop") {
+            expected["network"] = json!("tcp");
+        }
+        let config = render(input, 12334).unwrap();
+        assert_eq!(config["outbounds"], json!([expected]));
+    }
+
+    #[test]
+    fn plain_vless_rejects_overrides_and_never_rescues_incomplete_tls_profiles() {
+        let reject = |input: Value| {
+            assert!(!Profile::valid_provider(&input));
+            assert_eq!(render(input, 12334), Err(INVALID));
+        };
+        for (field, value) in [
+            ("type", json!("vless")),
+            ("server", json!("127.0.0.1")),
+            ("server", json!("node..test")),
+            ("server_port", json!(0)),
+            ("server_port", json!(65536)),
+            ("uuid", json!(Uuid::nil().to_string())),
+            ("uuid", json!("invalid")),
+            ("tls", json!({"enabled":true})),
+            ("flow", json!("xtls-rprx-vision")),
+            ("transport", json!({"type":"ws"})),
+            ("detour", json!("direct")),
+        ] {
+            let mut input = plain_vless();
+            input[field] = value;
+            reject(input);
+        }
+        let mut node = json!({
+            "type":"node", "server":"192.0.2.1", "server_port":443,
+            "outbound":{"type":"vless","uuid":plain_vless()["uuid"]}
+        });
+        reject(node.clone());
+        node["tls"] = json!({"enabled":false});
+        reject(node);
     }
 
     #[test]
@@ -509,6 +581,7 @@ mod tests {
         let id = Uuid::from_u128(42).to_string();
         let mut inputs = vec![
             sample(),
+            plain_vless(),
             typed_reality(),
             wireguard::fixture(false),
             wireguard::fixture(true),

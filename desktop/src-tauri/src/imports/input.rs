@@ -21,7 +21,29 @@ pub fn inspect(text: Option<String>, png: Option<String>) -> Result<Stored> {
         }
         _ => return Err(INVALID),
     };
-    preview(Payload::input(&text)?)
+    let payload = match Payload::input(&text) {
+        Ok(payload) => payload,
+        Err(error @ (super::UNSUPPORTED | INVALID)) => {
+            let raw = formats::trim(&text);
+            if raw.contains(['\n', '\r'])
+                && raw.split(['\n', '\r']).any(|line| {
+                    line.trim_start()
+                        .get(..8)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+                })
+            {
+                return Err("separate_subscriptions");
+            }
+            let mut plain = formats::plain_document(&text).map_err(|_| error)?;
+            if super::single_vless(raw) {
+                plain.kind = "vless".into();
+                plain.link = Some(raw.into());
+            }
+            plain
+        }
+        Err(error) => return Err(error),
+    };
+    preview(payload)
 }
 
 pub fn inspect_zip(data: String) -> Result<Stored> {
@@ -32,7 +54,7 @@ pub fn inspect_zip(data: String) -> Result<Stored> {
     preview(super::archive::configs(&bytes)?)
 }
 
-fn preview(payload: Payload) -> Result<Stored> {
+pub(super) fn preview(payload: Payload) -> Result<Stored> {
     let id = format!("preview:{}", uuid::Uuid::new_v4());
     let stored = payload.describe(id.clone());
     *PREVIEW.lock().map_err(|_| INVALID)? = Some(Preview {

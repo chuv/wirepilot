@@ -60,6 +60,7 @@ function region(n: ServerNode) {
 }
 
 function protocol(n: ServerNode) {
+  if (n.protocol === 'VLESS · no TLS') return t('VLESS без TLS')
   return [n.protocol, n.vision && !n.protocol?.toLowerCase().includes('vision') ? 'Vision' : '']
     .filter(Boolean)
     .join(' · ')

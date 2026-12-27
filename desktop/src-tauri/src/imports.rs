@@ -14,6 +14,8 @@ mod clipboard;
 #[path = "imports/mac_clipboard.rs"]
 mod clipboard;
 #[cfg(any(windows, target_os = "macos"))]
+mod device;
+#[cfg(any(windows, target_os = "macos"))]
 mod download;
 #[cfg(any(windows, target_os = "macos"))]
 mod formats;
@@ -73,6 +75,10 @@ struct Metadata {
 #[derive(Serialize)]
 pub struct Stored {
     id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    plain_vless: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    device_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     tunnel: Option<&'static str>,
     kind: String,
@@ -249,7 +255,8 @@ fn match_legacy(
 
 #[cfg(any(windows, target_os = "macos"))]
 pub fn save(dir: &Path, source: String) -> Result<Stored> {
-    let payload = if source.starts_with("preview:") {
+    let preview = source.starts_with("preview:");
+    let payload = if preview {
         input::take(&source)?
     } else {
         let path = FOLDER.lock().map_err(|_| installed::FAILED)?.clone();
@@ -263,7 +270,54 @@ pub fn save(dir: &Path, source: String) -> Result<Stored> {
             .map(|(_, payload)| payload)
             .ok_or("source_missing")?
     };
-    vault::write(dir, &payload.resolve()?)
+    if payload.plain_vless() {
+        return Err("plain_vless_review");
+    }
+    if payload.use_device {
+        return Err("subscription_hwid_required");
+    }
+    store_import(dir, payload, preview)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn store_import(dir: &Path, payload: Payload, preview: bool) -> Result<Stored> {
+    let resolved = payload.resolve(dir, preview, download::fetch)?;
+    // A server can request device registration or return unencrypted nodes.
+    // Bind each decision to its own single-use preview, never both at once.
+    if resolved.device_required() || resolved.plain_vless() {
+        return input::preview(resolved);
+    }
+    vault::write(dir, &resolved)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn confirm_device(dir: &Path, source: &str) -> Result<Stored> {
+    let payload = input::take(source)?;
+    if !payload.device_required() {
+        return Err("source_missing");
+    }
+    store_import(dir, payload, true)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn confirm_device(_: &Path, _: &str) -> Result<Stored> {
+    Err("unsupported_platform")
+}
+
+/// Consent can only consume a previously reviewed, fully resolved preview.
+/// Never fetch a URL or rescan an installed client on this path.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn confirm_plain(dir: &Path, source: &str) -> Result<Stored> {
+    let payload = input::take(source)?;
+    if !payload.plain_vless() {
+        return Err("plain_vless_review");
+    }
+    vault::write(dir, &payload)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn confirm_plain(_: &Path, _: &str) -> Result<Stored> {
+    Err("unsupported_platform")
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -314,6 +368,10 @@ struct Payload {
     kind: String,
     // Preserve the exact URL including any encoded token, query order and label.
     link: Option<String>,
+    // Only the consent flag travels with the encrypted subscription. The
+    // installation's per-origin identifier is never accepted from input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    use_device: bool,
     // Only validated, explicitly projected outbounds. Never a whole provider file.
     nodes: Vec<serde_json::Value>,
     // Original display tags are encrypted alongside the nodes and never
@@ -361,9 +419,19 @@ fn single_vless(text: &str) -> bool {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Payload {
+    fn device_required(&self) -> bool {
+        self.use_device && self.kind == "subscription" && self.nodes.is_empty()
+    }
+
+    fn plain_vless(&self) -> bool {
+        !self.nodes.is_empty() && self.nodes.iter().all(|n| n["type"] == "vless_plain")
+    }
+
     fn checked(self) -> Result<Self> {
         if !matches!(self.kind.as_str(), "vless" | "subscription" | "config")
             || (self.kind == "vless" && self.nodes.len() != 1)
+            || (self.use_device && (self.kind != "subscription" || self.nodes.is_empty()))
+            || (self.nodes.iter().any(|n| n["type"] == "vless_plain") && !self.plain_vless())
             || (!self.tags.is_empty() && self.tags.len() != self.nodes.len())
             || self
                 .nodes
@@ -386,6 +454,8 @@ impl Payload {
             .any(|n| n["type"] == "wireguard" && n.get("amnezia").is_some());
         Stored {
             id,
+            plain_vless: self.plain_vless(),
+            device_required: self.device_required(),
             tunnel: match (wg, awg) {
                 (true, true) => Some("WireGuard / AmneziaWG"),
                 (true, false) => Some("WireGuard"),
@@ -428,19 +498,47 @@ impl Payload {
         Ok(payload)
     }
 
-    fn resolve(self) -> Result<Self> {
+    fn resolve(
+        mut self,
+        dir: &Path,
+        preview: bool,
+        fetch: impl FnOnce(&str, Option<&str>) -> Result<(String, Metadata)>,
+    ) -> Result<Self> {
         if self.nodes.is_empty() && self.kind == "subscription" {
-            return self.fetched();
+            return match self.fetched(dir, preview, fetch) {
+                Err("subscription_hwid_required") if preview && !self.use_device => {
+                    // This is a challenge, not a saved source. Only confirm_device()
+                    // can consume this preview and send the identifier.
+                    self.use_device = true;
+                    Ok(self)
+                }
+                result => result,
+            };
         }
         Ok(self)
     }
 
-    fn fetched(&self) -> Result<Self> {
+    fn fetched(
+        &self,
+        dir: &Path,
+        preview: bool,
+        fetch: impl FnOnce(&str, Option<&str>) -> Result<(String, Metadata)>,
+    ) -> Result<Self> {
         if self.kind != "subscription" {
             return Err("source_missing");
         }
-        let (body, headers) = download::fetch(self.link.as_deref().ok_or("source_missing")?)?;
-        let mut payload = self.replaced(&body)?;
+        let link = self.link.as_deref().ok_or("source_missing")?;
+        let device = self
+            .use_device
+            .then(|| device::for_subscription(dir, link, preview))
+            .transpose()?;
+        let (body, headers) = match fetch(link, device.as_deref()) {
+            Err("subscription_hwid_required") if self.use_device => {
+                return Err("subscription_device_rejected");
+            }
+            result => result?,
+        };
+        let mut payload = self.with_document(&body, preview)?;
         payload.metadata.apply_headers(headers);
         payload.metadata.title = payload
             .metadata
@@ -452,11 +550,28 @@ impl Payload {
     }
 
     fn replaced(&self, text: &str) -> Result<Self> {
-        let mut updated = formats::document(text)?;
+        self.with_document(text, false)
+    }
+
+    fn with_document(&self, text: &str, preview: bool) -> Result<Self> {
+        // Keep the normal parser first. Mixed lists retain only compatible
+        // regular nodes. No refresh or edit may downgrade a secure provider.
+        let mut updated = match formats::document(text) {
+            Ok(payload) => payload,
+            Err(error @ (UNSUPPORTED | INVALID)) => {
+                let plain = formats::plain_document(text).map_err(|_| error)?;
+                if !preview && !self.plain_vless() {
+                    return Err("plain_vless_review");
+                }
+                plain
+            }
+            Err(error) => return Err(error),
+        };
         updated.origin = self.origin.clone();
         if self.kind == "subscription" {
             updated.kind = "subscription".into();
             updated.link = self.link.clone();
+            updated.use_device = self.use_device;
         } else if self.kind == "vless"
             && updated.nodes.len() == 1
             && single_vless(formats::trim(text))
@@ -501,7 +616,7 @@ pub fn edit_config(dir: &Path, id: &str, text: &str) -> Result<Stored> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn refresh(dir: &Path, id: &str) -> Result<Stored> {
     let old = vault::read(dir, id)?;
-    let payload = old.fetched()?;
+    let payload = old.fetched(dir, false, download::fetch)?;
     vault::write(dir, &payload)
 }
 
