@@ -27,7 +27,7 @@ import {
   ListOrdered,
 } from 'lucide-react'
 import { hasNode } from './routing'
-import { CopyButton, Modal, Question } from './Forms'
+import { CopyButton, Modal, Question, Switch } from './Forms'
 import { Flag, NetworkMap } from './Art'
 
 interface Controls {
@@ -597,6 +597,20 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
           </div>
         )
       })}
+      {(p.desktop || p.mode === 'demo') && (
+        <div className="option">
+          <span>
+            {t('Возврат к приоритетному провайдеру')}
+            <small>{t('После трёх успешных проверок подряд')}</small>
+          </span>
+          <Switch
+            label={t('Возврат к приоритетному провайдеру')}
+            value={p.autoReturn}
+            disabled={!!p.busy || p.ciscoBusy}
+            toggle={() => p.setAutoReturn(!p.autoReturn)}
+          />
+        </div>
+      )}
       {!!queue.length && (
         <div className="queue-foot">
           <small>

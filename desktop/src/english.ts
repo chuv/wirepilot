@@ -1429,8 +1429,7 @@ export const english = {
     'over IPv4. Traffic may go directly if interception fails. Editing the rules will restart ProxyBridge.',
   'Язык интерфейса': 'Language',
   'Возврат к приоритетному провайдеру': 'Return to higher-priority providers',
-  'На резерве WirePilot проверяет провайдеров выше в списке. После трёх успешных проверок подряд он переключается обратно. При частых сбоях пауза увеличивается.':
-    'While using a backup, WirePilot checks providers higher on the list. It switches back after three successful checks in a row and waits longer after repeated failures.',
+  'После трёх успешных проверок подряд': 'After three successful checks in a row',
   'На обзоре выбери основного провайдера и добавь резервных по порядку. При сбое используется следующий в списке. По умолчанию WirePilot возвращается к провайдеру выше в списке после стабильных проверок. Порт HTTP и SOCKS5 выбирается автоматически, начиная с 2316.':
     'Choose a primary provider on Overview and add backups in order. If a provider fails, WirePilot tries the next one. By default, it returns to a higher-priority provider once the connection is stable. WirePilot picks a free HTTP and SOCKS5 port starting at 2316.',
   'Язык изменён только до закрытия приложения.': 'The language setting will only last until you quit.',

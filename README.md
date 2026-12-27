@@ -4,7 +4,7 @@
 
 [Download the latest release](https://github.com/chuv/wirepilot/releases/latest) · [Mac installation guide](docs/install-macos.md) · [Supported providers](docs/import.md)
 
-![WirePilot in English showing a primary and backup provider, an active work VPN, three applications using the proxy and Chrome using the direct route](docs/overview.png)
+![WirePilot in English showing automatic return enabled below the backup provider, an active work VPN, three applications using the proxy and Chrome using the direct route](docs/overview.png)
 
 ## Install
 
@@ -38,7 +38,7 @@ The interface starts in Russian on Russian-language systems and English everywhe
 
 WirePilot checks the active route over HTTPS about every two minutes. If it fails, WirePilot tries backups in order. Paused providers keep their places and are excluded from checks.
 
-**Settings → Return to higher-priority providers** is on by default. While using a backup, WirePilot tests up to three higher-priority providers per round without sending your applications’ traffic through them. A candidate needs three consecutive successful checks and a final HTTPS check before it takes over. A provider that fails again within 15 minutes must wait 15 minutes before testing resumes. Repeated failures extend the wait to 30 and then 60 minutes.
+**Return to higher-priority providers** is on by default. You can turn it off on **Overview**, below the provider list in **Connection order**. While using a backup, WirePilot tests up to three higher-priority providers per round without sending your applications’ traffic through them. A candidate needs three consecutive successful checks and a final HTTPS check before it takes over. A provider that fails again within 15 minutes must wait 15 minutes before testing resumes. Repeated failures extend the wait to 30 and then 60 minutes.
 
 The local port stays the same. Existing connections may drop during a switch. WirePilot requests a system notification after an automatic switch. Your OS controls banners and sounds. Turning off automatic return leaves failover and manual switching available.
 

@@ -704,24 +704,6 @@ function Settings({ p, open, onLanguage }: View & { onLanguage: (language: Langu
           </option>
         </select>
       </div>
-      {(p.desktop || p.mode === 'demo') && (
-        <div className="option">
-          <span>
-            {t('Возврат к приоритетному провайдеру')}
-            <small>
-              {t(
-                'На резерве WirePilot проверяет провайдеров выше в списке. После трёх успешных проверок подряд он переключается обратно. При частых сбоях пауза увеличивается.',
-              )}
-            </small>
-          </span>
-          <Switch
-            label={t('Возврат к приоритетному провайдеру')}
-            value={p.autoReturn}
-            disabled={!!p.busy || p.ciscoBusy}
-            toggle={() => p.setAutoReturn(!p.autoReturn)}
-          />
-        </div>
-      )}
       {p.desktop && <Startup p={p} />}
       {p.hasInterception && (
         <div className="option">
