@@ -76,8 +76,8 @@ pub(super) fn selectors(
             continue;
         }
         if mac {
-            // Do not probe a path from an imported profile. Resolve names and
-            // bundle identifiers only against a local catalogue at preview time.
+            // Resolve selectors later, against known local locations. Match
+            // only ProxyBridge's explicit bundle pattern to the whole app.
             let plain = if bundle {
                 &path[..path.len() - 2]
             } else {
@@ -138,13 +138,11 @@ pub(super) fn selectors(
 pub(super) fn parse(client: Client, bytes: &[u8], mac: bool) -> Result<Import> {
     let utf16;
     let text = if let Some(body) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        if !body.len().is_multiple_of(2) {
+        let (pairs, remainder) = body.as_chunks::<2>();
+        if !remainder.is_empty() {
             return Err(INVALID);
         }
-        let units: Vec<_> = body
-            .chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]]))
-            .collect();
+        let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
         utf16 = String::from_utf16(&units).map_err(|_| INVALID)?;
         utf16.as_str()
     } else {

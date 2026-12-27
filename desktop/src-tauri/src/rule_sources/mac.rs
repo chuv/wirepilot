@@ -136,7 +136,17 @@ impl Catalogue {
     }
 
     fn lookup(&self, selector: &str) -> Option<String> {
-        self.0.get(&selector.to_lowercase())?.clone()
+        if let Some(resolved) = self.0.get(&selector.to_lowercase()) {
+            return resolved.clone();
+        }
+        // An exact helper path is narrower than its parent bundle. Check
+        // only within a recognised local app. Reject redirected components.
+        let (prefix, _) = selector.split_once(".app/Contents/")?;
+        let root = format!("{prefix}.app");
+        if self.0.get(&root.to_lowercase())?.as_deref()? != root {
+            return None;
+        }
+        executable(Path::new(selector)).map(str::to_owned)
     }
 
     fn apply(&self, data: Import) -> Import {

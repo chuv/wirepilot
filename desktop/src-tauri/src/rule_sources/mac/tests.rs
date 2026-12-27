@@ -98,6 +98,16 @@ fn exact_main_executables_only_and_no_guessing_between_copies() {
             .to_file_binary(app.join("Info.plist"))
             .unwrap();
         catalogue.applications(&dir);
+        let helper = app.join("MacOS/Helper");
+        fs::write(&helper, []).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            catalogue.lookup(helper.to_str().unwrap()).as_deref(),
+            helper.to_str()
+        );
+        fs::remove_file(&helper).unwrap();
+        symlink(&executable, &helper).unwrap();
+        assert!(catalogue.lookup(helper.to_str().unwrap()).is_none());
         let output = serde_json::to_value(catalogue.apply(read())).unwrap();
         for row in output["rows"].as_array().unwrap() {
             if index == 1 {

@@ -266,6 +266,18 @@ function buildPreview(
         skip('Служебное приложение', !row.enabled)
         continue
       }
+      const same = config.rules.some(
+        (r) =>
+          (r.match ?? 'exact') === rule.match &&
+          r.path.toLowerCase() === path.toLowerCase() &&
+          r.enabled === rule.enabled &&
+          r.target === rule.target &&
+          r.protocol === rule.protocol,
+      )
+      if (same) {
+        skip('Такое правило уже есть.', true)
+        continue
+      }
       if (independentNames || mac) {
         const earlier = rules.find((r) => r.path.toLowerCase() === path.toLowerCase())
         if (earlier && earlier.protocol === rule.protocol && earlier.enabled === rule.enabled) {

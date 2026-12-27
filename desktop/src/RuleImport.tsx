@@ -328,7 +328,7 @@ export function RuleImport({ pilot, close }: { pilot: Pilot; close: () => void }
           </div>
         </div>
       )}
-      {chosen.some((r) => r.target === 'proxy' && (!conflicts.includes(r.id) || choices[r.id])) && (
+      {rules.some((r) => r.target === 'proxy' || conflicts.includes(r.id)) && (
         <small>
           Все правила «Через прокси» используют общий маршрут WirePilot.
           {!pilot.current && ' Провайдера можно добавить после импорта.'}

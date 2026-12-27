@@ -1043,6 +1043,53 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   assert.ok(await button('Добавить приложение').isEnabled())
 })
 
+test('macOS import keeps the active route on cancellation and applies only new rules after confirmation', async (t) => {
+  const old = {
+    id: 1,
+    path: '/Applications/Draft.app',
+    match: 'exact',
+    target: 'proxy',
+    protocol: 'tcp',
+    enabled: true,
+  }
+  const { page, button, dialog, state, calls, activate } = await desktopWindow(t, {
+    mac: { interception: true },
+    plan: { interceptionEnabled: true, rules: [old] },
+    ruleSources: [{ id: 'pb', client: 'ProxyBridge', kind: 'settings', location: 'preferences', count: 2 }],
+    ruleData: {
+      client: 'ProxyBridge',
+      rows: [
+        { apps: old.path, enabled: true, direct: false, protocol: 'tcp' },
+        { apps: '/usr/bin/curl', enabled: true, direct: false, protocol: 'udp' },
+      ],
+    },
+  })
+  await activate()
+  await page.locator('.link-status').getByText('ProxyBridge · TCP/IPv4').waitFor()
+  await button('Приложения').click()
+  await button('Импорт правил').click()
+  await button('Найти на компьютере').click()
+  await dialog.locator('.detected-rules button').click()
+  assert.equal(await dialog.getByRole('checkbox').count(), 1)
+  await button('Добавить · 1').click()
+  const check = page.getByRole('dialog').filter({ hasText: 'Обновить правила ProxyBridge?' })
+  await check.getByRole('button', { name: 'Отмена' }).click()
+  assert.deepEqual((await state()).rules, [old])
+  assert.equal((await calls()).at(-1).op, 'apply')
+  await button('Добавить · 1').click()
+  await button('Продолжить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(
+    (await calls()).slice(-2).map((c) => c.op),
+    ['release', 'apply'],
+  )
+  assert.deepEqual((await calls()).at(-1).rules, [
+    old,
+    { ...old, id: 2, path: '/usr/bin/curl', protocol: 'udp' },
+  ])
+  assert.deepEqual((await state()).rules, (await calls()).at(-1).rules)
+})
+
 test('macOS leaves existing TCP rules intact until edited and keeps UDP out of TCP journal matches', async (t) => {
   const old = {
     id: 1,
