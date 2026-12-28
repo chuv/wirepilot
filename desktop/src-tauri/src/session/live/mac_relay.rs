@@ -5,7 +5,7 @@ use super::*;
 use std::io::{BufRead, Read, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use tokio::sync::watch;
 
 const APP: &str = "/Applications/ProxyBridge.app";
@@ -73,7 +73,7 @@ fn conflict() -> bool {
 enum Selector {
     Exact,
 }
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all(deserialize = "lowercase", serialize = "UPPERCASE"))]
 enum Transport {
     Tcp,
@@ -228,12 +228,13 @@ fn destinations(mut excluded: Vec<[u32; 2]>) -> Result<String> {
     Ok(ranges.join(";"))
 }
 
-fn profile(
-    rules: &[Input],
-    port: u16,
-    hosts: &str,
-    password: &str,
-) -> Result<(Vec<u8>, Vec<Value>)> {
+struct Profile {
+    body: Vec<u8>,
+    applied: Vec<Value>,
+    permit: Arc<Permit>,
+}
+
+fn profile(rules: &[Input], port: u16, hosts: &str) -> Result<Profile> {
     if !(1..=64).contains(&rules.len())
         || hosts.is_empty()
         || !rules.iter().any(|r| r.enabled && r.target == Target::Proxy)
@@ -242,6 +243,8 @@ fn profile(
     }
     let mut saved = Vec::new();
     let mut applied = Vec::new();
+    let mut configs = Vec::new();
+    let mut apps = Vec::new();
     let mut ids = std::collections::HashSet::new();
     let mut paths = std::collections::HashSet::new();
     for input in rules {
@@ -249,29 +252,47 @@ fn profile(
         if input.id == 0 || !ids.insert(input.id) || !paths.insert(path.to_lowercase()) {
             return Err("invalid_rule");
         }
-        let proxy = input.target == Target::Proxy;
+        // ProxyBridge picks a config by rule action for both TCP and UDP.
+        // The socket peer is the extension, so authenticate the selected
+        // rule on our shared listener before attributing any bytes.
+        let mut row = json!({"id":input.id,"enabled":input.enabled});
+        let action = if input.target == Target::Proxy {
+            let id = format!("wirepilot-{}", configs.len() + 1);
+            let password = uuid::Uuid::new_v4().simple().to_string();
+            configs.push(json!({"id":id,"name":"WirePilot","host":"127.0.0.1",
+                "port":port,"type":"socks5","sendDomain":false,"username":"wp","password":password}));
+            if input.enabled {
+                apps.push(App {
+                    digest: Sha256::digest(password.as_bytes()).into(),
+                    path: input.path.clone(),
+                    protocol: input.protocol,
+                });
+            }
+            row["profile_port"] = json!(port);
+            id
+        } else {
+            "DIRECT".to_owned()
+        };
         saved.push(json!({
             "processNames":path,"targetHosts":hosts,"targetPorts":PORTS,
             "protocol":input.protocol,
-            "action":if proxy {"wirepilot"} else {"DIRECT"},"enabled":input.enabled,"includeLocalhost":false
+            "action":action,"enabled":input.enabled,"includeLocalhost":false
         }));
-        let mut row = json!({"id":input.id,"enabled":input.enabled});
-        if proxy {
-            row["profile_port"] = json!(port);
-        }
         applied.push(row);
     }
     let body = serde_json::to_vec(&json!({
-        "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot",
-        "proxyConfigs":[{"id":"wirepilot","name":"WirePilot","host":"127.0.0.1",
-            "port":port,"type":"socks5","sendDomain":false,"username":"wp","password":password}],
-        "proxyRules":saved
+        "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot-1",
+        "proxyConfigs":configs,"proxyRules":saved
     }))
     .map_err(|_| "invalid_rule")?;
     if body.len() > 512 * 1024 {
         return Err("too_many_rules");
     }
-    Ok((body, applied))
+    Ok(Profile {
+        body,
+        applied,
+        permit: Arc::new(Permit { port, apps }),
+    })
 }
 
 // The extension selects a UDP rule before it knows the destination. Never
@@ -293,35 +314,24 @@ pub(super) fn default_route(ip: Ipv4Addr) -> bool {
     matches!(unsafe { wp_default_route(u32::from(ip)) }, 1 | 2)
 }
 
-// Only the signed CLI receives this per-session marker via stdin. A watch
+// Only the signed CLI receives these per-session markers via stdin. A watch
 // change also cancels old UDP associations if the CLI exits or rules change.
-#[derive(Clone, Copy, PartialEq, Eq)]
+struct App {
+    digest: [u8; 32],
+    path: String,
+    protocol: Transport,
+}
 struct Permit {
     port: u16,
-    digest: [u8; 32],
-    tcp: bool,
-    udp: bool,
+    apps: Vec<App>,
 }
-static PRIVATE: LazyLock<watch::Sender<Option<Permit>>> = LazyLock::new(|| watch::channel(None).0);
+static PRIVATE: LazyLock<watch::Sender<Option<Arc<Permit>>>> =
+    LazyLock::new(|| watch::channel(None).0);
 
 impl Permit {
-    fn new(port: u16, password: &str, rules: &[Input]) -> Self {
-        let proxy = |r: &Input| r.enabled && r.target == Target::Proxy;
-        Self {
-            port,
-            digest: Sha256::digest(password.as_bytes()).into(),
-            tcp: rules
-                .iter()
-                .any(|r| proxy(r) && r.protocol != Transport::Udp),
-            udp: rules
-                .iter()
-                .any(|r| proxy(r) && r.protocol != Transport::Tcp),
-        }
-    }
-
-    fn revoke(&self) {
+    fn revoke(self: &Arc<Self>) {
         PRIVATE.send_if_modified(|active| {
-            if *active != Some(*self) {
+            if active.as_ref().is_none_or(|p| !Arc::ptr_eq(p, self)) {
                 return false;
             }
             *active = None;
@@ -340,8 +350,8 @@ enum Request {
 // including for UDP ASSOCIATE. Never pass the password on to the worker.
 async fn handshake(
     client: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
-    permit: Permit,
-) -> Option<Request> {
+    permit: &Permit,
+) -> Option<(Request, String)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut greeting = [0; 4];
     client.read_exact(&mut greeting).await.ok()?;
@@ -351,39 +361,41 @@ async fn handshake(
     client.write_all(&[5, 2]).await.ok()?;
     let mut auth = [0; 37];
     client.read_exact(&mut auth).await.ok()?;
-    if auth[..5] != [1, 2, b'w', b'p', 32]
-        || <[u8; 32]>::from(Sha256::digest(&auth[5..])) != permit.digest
-    {
+    if auth[..5] != [1, 2, b'w', b'p', 32] {
         return None;
     }
+    let digest: [u8; 32] = Sha256::digest(&auth[5..]).into();
+    let app = permit.apps.iter().find(|app| app.digest == digest)?;
     client.write_all(&[1, 0]).await.ok()?;
     let mut req = [0; 10];
     client.read_exact(&mut req).await.ok()?;
-    match req {
-        [5, 1, 0, 1, ..] if permit.tcp => Some(Request::Tcp(req)),
-        [5, 3, 0, 1, 0, 0, 0, 0, 0, 0] if permit.udp => Some(Request::Udp),
-        _ => None,
-    }
+    let request = match req {
+        [5, 1, 0, 1, ..] if app.protocol != Transport::Udp => Request::Tcp(req),
+        [5, 3, 0, 1, 0, 0, 0, 0, 0, 0] if app.protocol != Transport::Tcp => Request::Udp,
+        _ => return None,
+    };
+    Some((request, app.path.clone()))
 }
 
 pub(super) async fn admit(
     mut client: tokio::net::TcpStream,
-    target: watch::Receiver<Option<Listener>>,
-) -> Option<(tokio::net::TcpStream, [u8; 10])> {
+    target: super::public::Target,
+) -> Option<(tokio::net::TcpStream, [u8; 10], String)> {
     let mut lease = PRIVATE.subscribe();
-    let permit = (*lease.borrow())?;
+    let permit = lease.borrow().clone()?;
     if client.local_addr().ok()?.port() != permit.port {
         return None;
     }
-    let request = tokio::time::timeout(Duration::from_secs(2), handshake(&mut client, permit))
-        .await
-        .ok()??;
+    let (request, path) =
+        tokio::time::timeout(Duration::from_secs(2), handshake(&mut client, &permit))
+            .await
+            .ok()??;
     match request {
         Request::Udp => {
             tokio::select! {
                 biased;
                 _ = lease.changed() => (),
-                _ = super::datagrams::serve(client, target) => (),
+                _ = super::datagrams::serve(client, target, Some(path)) => (),
             }
             None
         }
@@ -392,7 +404,7 @@ pub(super) async fn admit(
             let allowed = tokio::task::spawn_blocking(move || default_route(ip))
                 .await
                 .ok()?;
-            (allowed && !lease.has_changed().ok()?).then_some((client, req))
+            (allowed && !lease.has_changed().ok()?).then_some((client, req, path))
         }
     }
 }
@@ -448,7 +460,7 @@ fn observe(stream: impl Read, count: usize, tx: mpsc::Sender<Notice>) {
 }
 
 pub(super) struct Relay {
-    permit: Permit,
+    permit: Arc<Permit>,
     child: Child,
     notices: mpsc::Receiver<Notice>,
     applied: Vec<Value>,
@@ -461,9 +473,7 @@ impl Relay {
         bundle: &Bundle,
         front: &public::Front,
         binding: Binding,
-        config: Vec<u8>,
-        applied: Vec<Value>,
-        permit: Permit,
+        profile: Profile,
     ) -> Result<Self> {
         verified()?;
         if conflict() {
@@ -471,9 +481,14 @@ impl Relay {
         }
         let child = bundle.relay(front)?;
         let (tx, notices) = mpsc::channel();
+        let Profile {
+            body,
+            applied,
+            permit,
+        } = profile;
         let count = applied.len();
         let mut relay = Self {
-            permit,
+            permit: permit.clone(),
             child,
             notices,
             applied,
@@ -485,7 +500,7 @@ impl Relay {
             if active.is_some() {
                 return false;
             }
-            *active = Some(permit);
+            *active = Some(permit.clone());
             true
         }) {
             return Err("bridge_active");
@@ -500,7 +515,7 @@ impl Relay {
         // all deliver EOF to the manager, never to the CLI directly.
         let input = relay.child.stdin.as_mut().ok_or("pipe_failed")?;
         input
-            .write_all(&config)
+            .write_all(&body)
             .and_then(|_| input.write_all(b"\n"))
             .map_err(|_| "pipe_failed")?;
         relay.worker = match relay.notices.recv_timeout(Duration::from_secs(95)) {
@@ -517,7 +532,10 @@ impl Relay {
     pub(super) fn checked(&mut self, _: Value, binding: Binding) -> Result<Value> {
         if self.listener != binding.listener
             || self.worker == 0
-            || *PRIVATE.borrow() != Some(self.permit)
+            || PRIVATE
+                .borrow()
+                .as_ref()
+                .is_none_or(|p| !Arc::ptr_eq(p, &self.permit))
             || self
                 .child
                 .try_wait()
@@ -594,16 +612,12 @@ impl Session {
         }
         let binding = self.current()?;
         let hosts = destinations(excluded_routes()?)?;
-        let password = uuid::Uuid::new_v4().simple().to_string();
-        let permit = Permit::new(binding.listener.port, &password, &rules);
-        let (config, applied) = profile(&rules, binding.listener.port, &hosts, &password)?;
+        let config = profile(&rules, binding.listener.port, &hosts)?;
         let mut relay = Relay::start(
             self.bundle.as_ref().ok_or("profile_offline")?,
             self.front.as_ref().ok_or("profile_offline")?,
             binding,
             config,
-            applied,
-            permit,
         )?;
         let report = relay.checked(json!({"op":"status"}), self.current()?)?;
         self.relay = Some(relay);
@@ -636,18 +650,16 @@ mod tests {
             let mut row = selected.clone();
             row["protocol"] = json!(protocol);
             let rules: Vec<Input> = serde_json::from_value(json!([row])).unwrap();
-            let (body, reported) =
-                profile(&rules, 2345, &destinations(vec![]).unwrap(), "fixture-only").unwrap();
-            let doc: Value = serde_json::from_slice(&body).unwrap();
+            let profile = profile(&rules, 2345, &destinations(vec![]).unwrap()).unwrap();
+            let doc: Value = serde_json::from_slice(&profile.body).unwrap();
             assert_eq!(doc["proxyConfigs"][0]["type"], "socks5");
             assert_eq!(
                 doc["proxyRules"][0]["protocol"],
                 protocol.to_ascii_uppercase()
             );
-            assert_eq!(reported.len(), 1);
-            let p = Permit::new(2345, "fixture-only", &rules);
-            assert_eq!(p.tcp, protocol != "udp");
-            assert_eq!(p.udp, protocol != "tcp");
+            assert_eq!(profile.applied.len(), 1);
+            assert_eq!(profile.permit.apps.len(), 1);
+            assert!(profile.permit.apps[0].protocol == rules[0].protocol);
         }
         let rules: Vec<Input> = serde_json::from_value(json!([selected, {
             "id":8, "match":"exact", "path":"/Applications/Another.app", "protocol":"tcp",
@@ -655,19 +667,17 @@ mod tests {
         }]))
         .unwrap();
         let hosts = destinations(vec![]).unwrap();
-        let (body, reported) = profile(&rules, 2345, &hosts, "fixture-only").unwrap();
-        let doc: Value = serde_json::from_slice(&body).unwrap();
+        let profile = profile(&rules, 2345, &hosts).unwrap();
+        let doc: Value = serde_json::from_slice(&profile.body).unwrap();
+        let reported = profile.applied;
         assert_eq!(doc["dnsEnabled"], false);
         assert_eq!(doc["proxyConfigs"][0]["sendDomain"], false);
         assert_eq!(doc["proxyConfigs"][0]["host"], "127.0.0.1");
         assert_eq!(doc["proxyConfigs"][0]["port"], 2345);
         assert_eq!(doc["proxyConfigs"][0]["username"], "wp");
-        assert_eq!(doc["proxyConfigs"][0]["password"], "fixture-only");
-        assert!(
-            !serde_json::to_string(&reported)
-                .unwrap()
-                .contains("fixture-only")
-        );
+        let password = doc["proxyConfigs"][0]["password"].as_str().unwrap();
+        assert_eq!(password.len(), 32);
+        assert!(!serde_json::to_string(&reported).unwrap().contains(password));
         assert_eq!(doc["proxyRules"][0]["processNames"], "/usr/bin/true");
         assert_eq!(
             doc["proxyRules"][1]["processNames"],
@@ -783,37 +793,44 @@ mod tests {
         let rules: Vec<Input> = serde_json::from_value(json!([{
             "id":1, "match":"exact", "path":"/usr/bin/true", "protocol":"both",
             "enabled":true, "target":"proxy"
+        }, {
+            "id":2, "match":"exact", "path":"/usr/bin/false", "protocol":"udp",
+            "enabled":true, "target":"proxy"
+        }, {
+            "id":3, "match":"exact", "path":"/usr/bin/yes", "protocol":"tcp",
+            "enabled":true, "target":"proxy"
+        }, {
+            "id":4, "match":"exact", "path":"/Applications/Disabled.app", "protocol":"both",
+            "enabled":false, "target":"proxy"
         }]))
         .unwrap();
-        let token = uuid::Uuid::new_v4().simple().to_string();
-        let permit = Permit::new(2222, &token, &rules);
+        let hosts = destinations(vec![]).unwrap();
+        let first = profile(&rules, 2222, &hosts).unwrap();
+        let permit = first.permit;
+        let doc: Value = serde_json::from_slice(&first.body).unwrap();
+        let configs = doc["proxyConfigs"].as_array().unwrap();
+        assert_eq!(configs.len(), 4);
+        assert_eq!(permit.apps.len(), 3);
+        for (i, config) in configs.iter().enumerate() {
+            assert_eq!(doc["proxyRules"][i]["action"], config["id"]);
+        }
+        let token = |i: usize| configs[i]["password"].as_str().unwrap().as_bytes();
+        let next = profile(&rules, 2222, &hosts).unwrap().permit;
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         rt.block_on(async {
             let tcp = [5, 1, 0, 1, 20, 10, 0, 1, 1, 187];
             let udp = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
-            for (p, req, want) in [
-                (permit, tcp, Some(Request::Tcp(tcp))),
-                (permit, udp, Some(Request::Udp)),
-                (
-                    Permit {
-                        udp: false,
-                        ..permit
-                    },
-                    udp,
-                    None,
-                ),
-                (
-                    Permit {
-                        tcp: false,
-                        ..permit
-                    },
-                    tcp,
-                    None,
-                ),
-                (permit, [5, 3, 0, 1, 10, 0, 0, 1, 1, 2], None),
-                (permit, [5, 2, 0, 1, 0, 0, 0, 0, 0, 0], None),
+            for (i, req, want) in [
+                (0, tcp, Some(Request::Tcp(tcp))),
+                (0, udp, Some(Request::Udp)),
+                (1, udp, Some(Request::Udp)),
+                (1, tcp, None),
+                (2, tcp, Some(Request::Tcp(tcp))),
+                (2, udp, None),
+                (0, [5, 3, 0, 1, 10, 0, 0, 1, 1, 2], None),
+                (0, [5, 2, 0, 1, 0, 0, 0, 0, 0, 0], None),
             ] {
                 let (mut client, mut bridge) = tokio::io::duplex(1);
                 let ((), result) = tokio::join!(
@@ -823,28 +840,28 @@ mod tests {
                         bridge.read_exact(&mut reply).await.unwrap();
                         assert_eq!(reply, [5, 2]);
                         bridge.write_all(&[1, 2, b'w', b'p', 32]).await.unwrap();
-                        bridge.write_all(token.as_bytes()).await.unwrap();
+                        bridge.write_all(token(i)).await.unwrap();
                         bridge.read_exact(&mut reply).await.unwrap();
                         assert_eq!(reply, [1, 0]);
                         bridge.write_all(&req).await.unwrap();
                     },
-                    handshake(&mut client, p)
+                    handshake(&mut client, &permit)
                 );
-                assert_eq!(result, want);
+                assert_eq!(result, want.map(|request| (request, rules[i].path.clone())));
             }
-            for bad in [
-                vec![5, 1, 0, 0],
-                [
-                    vec![5, 2, 0, 2, 1, 2, b'w', b'p', 32],
-                    vec![b'a'; 32],
-                    udp.to_vec(),
-                ]
-                .concat(),
+            let frame = |password: &[u8]| {
+                [&[5, 2, 0, 2, 1, 2, b'w', b'p', 32][..], password, &udp].concat()
+            };
+            for (p, bad) in [
+                (&permit, vec![5, 1, 0, 0]),
+                (&permit, frame(&[b'a'; 32])),
+                (&permit, frame(token(3))),
+                (&next, frame(token(0))),
             ] {
                 let (mut client, mut bridge) = tokio::io::duplex(64);
                 bridge.write_all(&bad).await.unwrap();
                 bridge.shutdown().await.unwrap();
-                assert_eq!(handshake(&mut client, permit).await, None);
+                assert_eq!(handshake(&mut client, p).await, None);
             }
         });
     }

@@ -4,7 +4,10 @@ use std::ffi::OsStr;
 use std::io;
 use std::net::IpAddr;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn wp_owns_tcp(pid: i32, port: u16, peer: u16) -> i32;
@@ -113,6 +116,101 @@ pub fn owns_connection(pid: u32, port: u16, peer_port: u16) -> io::Result<bool> 
     owns(pid, port, Socket::Connection(peer_port))
 }
 
+// A browser can open hundreds of explicit-proxy connections. Cache only
+// candidate PIDs, never an attribution by ephemeral port. Recheck the
+// established reverse loopback pair and process lifetime on every hit.
+#[derive(Default)]
+struct Clients {
+    recent: Vec<u32>,
+    last_scan: Option<Instant>,
+    window: Option<Instant>,
+    spent: Duration,
+}
+
+fn outer_app(path: &Path) -> PathBuf {
+    path.ancestors()
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })
+        .last()
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn client_path(pid: u32, client: u16, server: u16) -> Option<PathBuf> {
+    // SAFETY: wp_user_start checks the current UID and returns zero on error.
+    let start = unsafe { wp_user_start(pid as i32) };
+    if start == 0 || !owns_connection(pid, client, server).ok()? {
+        return None;
+    }
+    let path = image_path(pid).ok()?;
+    // SAFETY: repeat the same scalar query after reading the executable.
+    (unsafe { wp_user_start(pid as i32) } == start).then(|| outer_app(&path))
+}
+
+impl Clients {
+    fn find(&mut self, client: u16, server: u16, deadline: Instant) -> Option<PathBuf> {
+        for (i, &pid) in self.recent.iter().enumerate() {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            if let Some(path) = client_path(pid, client, server) {
+                self.recent[..=i].rotate_right(1);
+                return Some(path);
+            }
+        }
+        if self
+            .last_scan
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return None;
+        }
+        self.last_scan = Some(Instant::now());
+        for pid in user_pids().ok()? {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if !self.recent.contains(&pid)
+                && let Some(path) = client_path(pid, client, server)
+            {
+                self.recent.insert(0, pid);
+                self.recent.truncate(8);
+                return Some(path);
+            }
+        }
+        None
+    }
+}
+
+/// Best-effort attribution for explicit proxy clients only. Run off the I/O
+/// thread. Serialize libproc work, allow one inventory per second on misses
+/// and budget even repeated hits. Unknown clients still use the same proxy.
+pub fn client_image(client_port: u16, server_port: u16) -> Option<PathBuf> {
+    static CLIENTS: LazyLock<Mutex<Clients>> = LazyLock::new(Mutex::default);
+    const BUDGET: Duration = Duration::from_millis(60);
+    if client_port == 0 || server_port == 0 || client_port == server_port {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(35);
+    let mut clients = CLIENTS.lock().ok()?;
+    let now = Instant::now();
+    if now >= deadline {
+        return None;
+    }
+    if clients
+        .window
+        .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+    {
+        clients.window = Some(now);
+        clients.spent = Duration::ZERO;
+    }
+    let remaining = BUDGET.checked_sub(clients.spent)?;
+    let path = clients.find(client_port, server_port, deadline.min(now + remaining));
+    clients.spent += now.elapsed();
+    path
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct RawRow {
@@ -194,6 +292,50 @@ pub fn visit_tcp(mut visit: impl FnMut(u32, &std::path::Path, TcpRow) -> bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_client_requires_a_pair_and_groups_nested_helpers() {
+        assert!(client_image(0, 2316).is_none());
+        assert!(client_image(42100, 0).is_none());
+        assert!(client_image(2316, 2316).is_none());
+        assert_eq!(
+            outer_app(Path::new(
+                "/Applications/Example.app/Contents/Frameworks/Child.app/Contents/MacOS/Child"
+            )),
+            Path::new("/Applications/Example.app")
+        );
+        assert_eq!(
+            outer_app(Path::new("/usr/bin/curl")),
+            Path::new("/usr/bin/curl")
+        );
+        let mut clients = Clients {
+            last_scan: Some(Instant::now()),
+            ..Default::default()
+        };
+        let last = clients.last_scan;
+        assert!(
+            clients
+                .find(42100, 2316, Instant::now() + Duration::from_secs(1))
+                .is_none()
+        );
+        assert_eq!(clients.last_scan, last);
+    }
+
+    #[test]
+    #[ignore = "local timing of libproc on macOS, no sockets opened"]
+    fn explicit_proxy_lookup_cost() {
+        let start = Instant::now();
+        let _ = client_image(1, 2);
+        let cold = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..1000 {
+            let _ = client_image(1, 2);
+        }
+        eprintln!(
+            "cold miss {cold:?}, 1000 repeat misses {:?}",
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn invalid_identity_never_selects_a_listener() {

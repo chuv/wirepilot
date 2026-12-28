@@ -189,6 +189,7 @@ const messages: Record<string, Message> = {
   vault_failed: 'Не удалось прочитать, сохранить или удалить данные провайдера.',
   storage_failed: 'Не удалось записать план. Проверь локальное хранилище.',
   connections_unavailable: 'Не удалось получить список TCP-соединений.',
+  traffic_unavailable: 'Не удалось очистить статистику трафика.',
   unsupported_platform: 'Эта функция недоступна на текущей платформе.',
   session_unavailable: 'Проверь, что комплект WirePilot распакован полностью.',
   session_busy: 'Дождись завершения текущей операции.',

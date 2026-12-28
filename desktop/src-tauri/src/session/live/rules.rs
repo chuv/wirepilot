@@ -1,6 +1,72 @@
 //! Each logical selector stays installed for the lifetime of the plan.
 //! The relay needs one row per protocol, independently of running processes.
 use super::*;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+// Each generation owns its own markers. Both plans may be in use while
+// the controller is switching or rolling back. Never rely on rule position.
+static APPS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn application(token: &str) -> Option<String> {
+    APPS.lock().ok()?.get(token).cloned()
+}
+
+#[derive(Default)]
+struct Markers(Vec<String>);
+
+impl Drop for Markers {
+    fn drop(&mut self) {
+        if let Ok(mut apps) = APPS.lock() {
+            for token in &self.0 {
+                apps.remove(token);
+            }
+        }
+    }
+}
+
+fn label(row: &Input) -> String {
+    if row.selector != Selector::Contains {
+        return row.path.clone();
+    }
+    // A literal substring may include private directories. Retain only
+    // the final component or the rule number for directory selectors.
+    let tail = row.path.rsplit('\\').next().unwrap_or("");
+    if tail.is_empty() || tail.contains(':') {
+        format!("∗#{}∗", row.id)
+    } else {
+        format!("∗{tail}∗")
+    }
+}
+
+fn markers(inputs: &[Input]) -> Result<(Markers, BTreeMap<u32, String>)> {
+    // ProxyBridgeCore 4.4.0 supports 32 configs. Preserve every rule and
+    // its route when the list is larger. The last slot is then unattributed.
+    let mut proxy: Vec<_> = inputs
+        .iter()
+        .filter(|r| r.target == Target::Proxy)
+        .collect();
+    proxy.sort_by_key(|r| !r.enabled);
+    let split = if proxy.len() > 32 { 31 } else { proxy.len() };
+    let overflow = Uuid::new_v4().simple().to_string();
+    let mut tags = Markers::default();
+    let mut by_id = BTreeMap::new();
+    let mut apps = APPS.lock().map_err(|_| "invalid_rule")?;
+    for (i, row) in proxy.into_iter().enumerate() {
+        let token = if i < split {
+            Uuid::new_v4().simple().to_string()
+        } else {
+            overflow.clone()
+        };
+        apps.insert(
+            token.clone(),
+            if i < split { label(row) } else { String::new() },
+        );
+        tags.0.push(token.clone());
+        by_id.insert(row.id, token);
+    }
+    Ok((tags, by_id))
+}
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +110,7 @@ struct Group {
 #[derive(Clone)]
 pub(super) struct Plan {
     groups: Vec<Group>,
+    _markers: Arc<Markers>,
 }
 
 fn validate(path: &str, exact: bool, enabled: bool) -> Result<()> {
@@ -87,6 +154,7 @@ impl Plan {
             return Err("no_rules");
         }
         let mut groups = Vec::<Group>::new();
+        let (markers, tokens) = markers(&inputs)?;
         let mut rules = Vec::new();
         let mut udp = false;
         for row in inputs {
@@ -125,7 +193,8 @@ impl Plan {
                     r["contains"] = json!(true);
                 }
                 if proxy {
-                    r["profile_port"] = json!(listener.port)
+                    r["profile_port"] = json!(listener.port);
+                    r["meter"] = json!(tokens[&row.id]);
                 }
                 members.push(id);
                 rules.push(r);
@@ -147,7 +216,14 @@ impl Plan {
         {
             return Err("too_many_rules");
         }
-        Ok((Self { groups }, start, udp))
+        Ok((
+            Self {
+                groups,
+                _markers: Arc::new(markers),
+            },
+            start,
+            udp,
+        ))
     }
 
     pub(super) fn verify(&self, report: &mut BridgeReport) -> Result<()> {
@@ -213,6 +289,28 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn overflow_keeps_all_routes_without_misattributing_the_last_slot() {
+        let rows: Vec<_> = (1..=64).map(|id| json!({"id":id, "path":format!("x{id}.exe"), "match":"name", "target":"proxy", "enabled":true})).collect();
+        let (_plan, start, _) = Plan::build(
+            serde_json::from_value(json!(rows)).unwrap(),
+            Listener { port: 2316, pid: 8 },
+        )
+        .unwrap();
+        let wire = start["rules"].as_array().unwrap();
+        assert_eq!(wire.len(), 128);
+        assert!(
+            wire.iter()
+                .all(|r| r["profile_port"] == 2316 && r["action"] == "proxy")
+        );
+        let tags: std::collections::BTreeSet<_> =
+            wire.iter().map(|r| r["meter"].as_str().unwrap()).collect();
+        assert_eq!(tags.len(), 32);
+        assert_eq!(
+            application(wire[62]["meter"].as_str().unwrap()),
+            Some(String::new())
+        );
+    }
     fn plan() -> (Plan, Value, bool) {
         Plan::build(serde_json::from_value(json!([
             {"id":5,"path":"a.exe","match":"name","enabled":true,"target":"proxy"},

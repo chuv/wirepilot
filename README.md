@@ -52,6 +52,16 @@ The local port stays the same. Existing connections may drop during a switch. Wi
 - By default WirePilot reconnects at launch. Starting at login and connecting the work VPN at startup are separate preferences. Earlier choices to start offline, close the port or withhold permission for interception are respected.
 - **Settings → End session** stops the proxy and interception, leaving the work VPN alone. Closing the window keeps WirePilot running. Quit from the Windows system tray or macOS menu bar to also stop the built-in OpenConnect tunnel.
 
+### Connections and traffic
+
+**Log → Connections** groups TCP observations by executable path or Mac app bundle. Expand a row to see processes and endpoints. The two counts show connections in the latest snapshot and in the filtered history. Choose **Timeline** for a continuous list. WirePilot remembers the view. Snapshots run every two seconds while this tab is visible and keep up to 500 observations in memory. Short connections may be missed. The rule column describes how a new connection would be handled.
+
+**Traffic** ranks apps or providers by download plus upload. Expand an app to see its providers, or a provider to see its apps. **Now** shows the average rate over ten seconds. Totals cover 5 minutes, 1 hour, 24 hours, 7 days, 30 days or 365 days. The two shortest totals include the current minute, the 24-hour total includes the current hour, and longer ranges include the current UTC day. Counting continues when you leave the page or hide the window.
+
+- WirePilot counts bytes forwarded at its proxy, including intercepted TCP and UDP. The public proxy port counts TCP, including local negotiation. Explicit SOCKS5 UDP datagrams bypass these counters. Direct connections, the separate work VPN, route probes and provider tunnel overhead are excluded. Your provider's usage figures can differ.
+- Intercepted traffic follows the matching app rule and the active provider at transfer time. Identical filenames are combined. Windows substring rules group matching apps under one label. If more than 32 Windows proxy rules are configured, 31 get individual counters, prioritizing enabled rules when applied. The others share **Unknown application** and keep their routes. Explicit clients whose socket owner cannot be confirmed also appear there.
+- **Clear traffic history** removes the local totals for all periods without stopping the proxy. This is separate from clearing the log.
+
 ### Troubleshooting OpenConnect
 
 Open **Log → Events** to distinguish DNS, connection, timeout, TLS and certificate failures. On Windows, WirePilot checks the gateway through Windows PowerShell before starting OpenConnect. A separate interceptor can affect that check. If a warning appears, check its rules for `powershell.exe` and `openconnect.exe`. The warning alone does not establish why a connection failed.
@@ -84,6 +94,7 @@ The connection log shows TCP connections and matching rules. Verify the actual n
 - **WireGuard and AmneziaWG.** These providers run inside the proxy without installing an OS tunnel. Names sent to the proxy use the profile’s DNS through that peer. If no resolver is configured, WirePilot uses Cloudflare inside the tunnel when allowed by the peer. See [routing and DNS limits](docs/import.md#wireguard-and-amnezia).
 - **Provider DNS.** In automatic mode, WirePilot first asks the system resolver for the provider server’s address. If an eligible hostname fails to resolve, WirePilot may retry through Cloudflare DNS over HTTPS (`1.1.1.1`) before connecting to the server. To disable this fallback, select the system resolver in the provider’s DNS settings. This setting does not control DNS lookups by other apps.
 - **Local storage.** Windows protects imported provider data with DPAPI. On macOS, the encryption keys are stored in Keychain. WirePilot stores interface settings and rules separately in WebView local storage. Copies of the app with the same identifier may share user data.
+- **Traffic history.** WirePilot stores time buckets, app names or rule labels, local provider IDs and byte counts in `traffic-v1.jsonl` in the local app data directory. It keeps up to 365 UTC days and excludes full paths, destinations and packet contents. Changes are saved about every two minutes and on normal exit. A crash can lose the latest interval.
 - **Bug reports.** Configurations, connection logs, and screenshots can expose addresses, paths, and secrets. Use synthetic examples when reporting issues. See the [security policy](SECURITY.md).
 
 </details>

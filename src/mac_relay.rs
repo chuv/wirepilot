@@ -59,25 +59,24 @@ fn reservation() -> Result<TcpListener> {
 // Validate the parsed data and reserialize so duplicate fields cannot be
 // interpreted differently by Foundation. One authenticated SOCKS5 listener
 // handles both transports. ProxyBridge would send UDP direct with HTTP.
-fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize)> {
+fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize, usize)> {
     let doc: Value = serde_json::from_slice(data).map_err(|_| "pb_json")?;
     let rules = doc["proxyRules"].as_array().ok_or("pb_shape")?;
-    let password = doc["proxyConfigs"][0]["password"]
-        .as_str()
-        .ok_or("pb_shape")?;
+    let configs = doc["proxyConfigs"].as_array().ok_or("pb_shape")?;
     if !(1..=64).contains(&rules.len())
-        || password.len() != 32
-        || !password.bytes().all(|b| b.is_ascii_hexdigit())
+        || !(1..=rules.len()).contains(&configs.len())
         || doc
             != json!({
-                "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot",
-                "proxyConfigs":[{"id":"wirepilot","name":"WirePilot","host":"127.0.0.1",
-                    "port":port,"type":"socks5","sendDomain":false,"username":"wp","password":password}],
-                "proxyRules":rules
+                "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot-1",
+                "proxyConfigs":configs,"proxyRules":rules
             })
     {
         return Err("pb_shape");
     }
+    // Exactly one distinct marker per proxy action, in rule order. Neither
+    // an unreferenced config nor a missing id (direct fallback) is valid.
+    let mut passwords = std::collections::HashSet::new();
+    let mut enabled = false;
     for rule in rules {
         let process = rule["processNames"].as_str().ok_or("pb_rule")?;
         let path = process.strip_suffix(".app/*").unwrap_or(process);
@@ -91,7 +90,6 @@ fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize)> {
                     lo.parse::<Ipv4Addr>().is_ok() && hi.parse::<Ipv4Addr>().is_ok()
                 })
             })
-            || !matches!(rule["action"].as_str(), Some("wirepilot" | "DIRECT"))
             || !rule["enabled"].is_boolean()
             || rule["includeLocalhost"] != false
             || rule["targetPorts"] != "1-52;54-136;139-852;854-5352;5354;5356-65535"
@@ -100,15 +98,34 @@ fn profile(data: &[u8], port: u16) -> Result<(Vec<u8>, usize)> {
         {
             return Err("pb_rule");
         }
+        if rule["action"] != "DIRECT" {
+            let config = configs.get(passwords.len()).ok_or("pb_shape")?;
+            let id = format!("wirepilot-{}", passwords.len() + 1);
+            let password = config["password"].as_str().ok_or("pb_shape")?;
+            if rule["action"] != id
+                || password.len() != 32
+                || !password.bytes().all(|b| b.is_ascii_hexdigit())
+                || !passwords.insert(password)
+                || *config
+                    != json!({"id":id,"name":"WirePilot","host":"127.0.0.1",
+                    "port":port,"type":"socks5","sendDomain":false,"username":"wp","password":password})
+            {
+                return Err("pb_shape");
+            }
+            enabled |= rule["enabled"] == true;
+        }
+    }
+    if !enabled || passwords.len() != configs.len() {
+        return Err("pb_shape");
     }
     let payload = serde_json::to_vec(&doc).map_err(|_| "pb_json")?;
     if payload.len() > MAX as usize {
         return Err("pb_size");
     }
-    Ok((payload, rules.len()))
+    Ok((payload, rules.len(), configs.len()))
 }
 
-fn read_profile(port: u16) -> Result<(Vec<u8>, usize)> {
+fn read_profile(port: u16) -> Result<(Vec<u8>, usize, usize)> {
     let mut line = Vec::new();
     io::stdin()
         .lock()
@@ -182,8 +199,8 @@ enum Event {
 
 // The pinned CLI keeps stdout open throughout the tunnel, including at
 // verbosity zero. EOF therefore also wakes the supervisor on a CLI crash.
-fn observe(stream: impl Read, count: usize, tx: Sender<Event>) -> bool {
-    let expected = format!("Profile \"WirePilot\": 1 proxies, {count} rules applied");
+fn observe(stream: impl Read, count: usize, proxies: usize, tx: Sender<Event>) -> bool {
+    let expected = format!("Profile \"WirePilot\": {proxies} proxies, {count} rules applied");
     let (mut version, mut acknowledged, mut cleaned) = (false, false, false);
     for line in BufReader::new(stream.take(8192))
         .lines()
@@ -246,7 +263,7 @@ fn stop(child: &mut Child) -> Result<()> {
 fn serve() -> Result<()> {
     let held = reservation()?;
     let port = held.local_addr().map_err(|_| "pb_fd_address")?.port();
-    let (payload, count) = read_profile(port)?;
+    let (payload, count, proxies) = read_profile(port)?;
     let (tx, rx) = mpsc::channel();
     let owner = tx.clone();
     thread::Builder::new()
@@ -282,7 +299,7 @@ fn serve() -> Result<()> {
         let output = child.stdout.take().ok_or(FAILED)?;
         observer = Some(
             thread::Builder::new()
-                .spawn(move || observe(output, count, tx))
+                .spawn(move || observe(output, count, proxies, tx))
                 .map_err(|_| FAILED)?,
         );
         thread::Builder::new()
@@ -321,13 +338,13 @@ mod tests {
 
     fn document() -> Value {
         json!({
-            "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot",
-            "proxyConfigs":[{"id":"wirepilot","name":"WirePilot","host":"127.0.0.1",
+            "name":"WirePilot","dnsEnabled":false,"defaultProxyId":"wirepilot-1",
+            "proxyConfigs":[{"id":"wirepilot-1","name":"WirePilot","host":"127.0.0.1",
                 "port":42222,"type":"socks5","sendDomain":false,"username":"wp","password":"a".repeat(32)}],
             "proxyRules":[{
                 "processNames":"/Applications/Example.app/*","targetHosts":"20.0.0.1-20.0.0.255",
                 "targetPorts":"1-52;54-136;139-852;854-5352;5354;5356-65535",
-                "protocol":"TCP","action":"wirepilot","enabled":true,"includeLocalhost":false
+                "protocol":"TCP","action":"wirepilot-1","enabled":true,"includeLocalhost":false
             }]
         })
     }
@@ -342,13 +359,31 @@ mod tests {
         let mut both = doc["proxyRules"][0].clone();
         both["processNames"] = json!("/Applications/Another.app/*");
         both["protocol"] = json!("BOTH");
+        both["action"] = json!("wirepilot-2");
+        let mut second = doc["proxyConfigs"][0].clone();
+        second["id"] = json!("wirepilot-2");
+        second["password"] = json!("b".repeat(32));
+        doc["proxyConfigs"].as_array_mut().unwrap().push(second);
         doc["proxyRules"]
             .as_array_mut()
             .unwrap()
             .extend([direct, both]);
-        let (body, count) = profile(&serde_json::to_vec(&doc).unwrap(), 42222).unwrap();
-        assert_eq!(count, 3);
+        let (body, count, proxies) = profile(&serde_json::to_vec(&doc).unwrap(), 42222).unwrap();
+        assert_eq!((count, proxies), (3, 2));
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), doc);
+        for (pointer, value) in [
+            ("/proxyRules/2/action", json!("wirepilot-1")),
+            ("/proxyRules/2/action", json!("DIRECT")),
+            ("/proxyConfigs/1/id", json!("wirepilot-1")),
+            ("/proxyConfigs/1/password", json!("a".repeat(32))),
+            ("/proxyConfigs/1/port", json!(42223)),
+            ("/proxyConfigs/1/host", json!("192.0.2.3")),
+            ("/proxyConfigs/1/type", json!("http")),
+        ] {
+            let mut bad = doc.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(profile(&serde_json::to_vec(&bad).unwrap(), 42222).is_err());
+        }
     }
 
     #[test]
@@ -396,20 +431,22 @@ mod tests {
 
     #[test]
     fn relay_needs_exact_version_rule_acknowledgement_and_cleanup() {
-        let startup = "ProxyBridge CLI 4.3.0\nProfile \"WirePilot\": 1 proxies, 3 rules applied\nRedirecting traffic. Press Ctrl+C to stop.\n";
+        let startup = "ProxyBridge CLI 4.3.0\nProfile \"WirePilot\": 2 proxies, 3 rules applied\nRedirecting traffic. Press Ctrl+C to stop.\n";
         for bad in [
             startup.replace("4.3.0", "4.0.0"),
             startup.replace("3 rules", "2 rules"),
+            startup.replace("2 proxies", "1 proxies"),
             startup.replace("WirePilot", "Other"),
         ] {
             let (tx, rx) = mpsc::channel();
-            assert!(!observe(bad.as_bytes(), 3, tx));
+            assert!(!observe(bad.as_bytes(), 3, 2, tx));
             assert!(matches!(rx.try_recv(), Ok(Event::Closed)));
         }
         let (tx, rx) = mpsc::channel();
         assert!(observe(
             format!("{startup}Rules cleared, tunnel stopped.\n").as_bytes(),
             3,
+            2,
             tx
         ));
         assert!(matches!(rx.try_recv(), Ok(Event::Ready)));

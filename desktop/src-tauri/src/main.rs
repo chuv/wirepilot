@@ -22,6 +22,8 @@ mod session;
 mod startup;
 mod system;
 #[cfg(any(windows, target_os = "macos"))]
+mod traffic;
+#[cfg(any(windows, target_os = "macos"))]
 mod updates;
 
 use serde::Serialize;
@@ -59,6 +61,7 @@ impl Desktop {
         let started = std::time::Instant::now();
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let result = core.shutdown();
+        traffic::flush();
         let vpn = self
             .vpn
             .lock()
@@ -526,6 +529,10 @@ fn main() {
             openconnect::openconnect_set,
             processes,
             connections,
+            #[cfg(any(windows, target_os = "macos"))]
+            traffic::traffic_snapshot,
+            #[cfg(any(windows, target_os = "macos"))]
+            traffic::clear_traffic,
             discover_sources,
             profile_nodes,
             match_node,
@@ -541,6 +548,8 @@ fn main() {
             core_request
         ])
         .setup(|app| {
+            #[cfg(any(windows, target_os = "macos"))]
+            traffic::start(app.path().app_local_data_dir().ok());
             #[cfg(any(windows, target_os = "macos"))]
             diagnostics::Entry::new("launch", std::time::Instant::now()).write(app.handle());
             let language = locale::Language::system();

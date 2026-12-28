@@ -57,6 +57,7 @@ function endpoint(provider: Provider) {
   return {
     provider: provider.id,
     source: provider.sourceId,
+    ...(provider.trafficId ? { traffic_id: provider.trafficId } : {}),
     selected: provider.selected,
     ...(provider.secureDns ? { secure_dns: true } : {}),
     ...(provider.systemDns ? { system_dns: true } : {}),

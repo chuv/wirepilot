@@ -139,7 +139,7 @@ pub(super) struct Bridge {
     move_rule: MoveRule,
     start: Lifecycle,
     stop: Lifecycle,
-    proxies: Vec<(u16, Protocol, u32)>,
+    proxies: Vec<Proxy>,
     rules: Cell<u32>,
     running: bool,
 }
@@ -152,17 +152,33 @@ fn text(value: &str, capacity: usize) -> Result<CString> {
     CString::new(value).map_err(|_| "invalid_rule_text")
 }
 
+struct Proxy {
+    port: u16,
+    transport: Protocol,
+    id: u32,
+    meter: Option<String>,
+}
+
 fn action(
     port: Option<u16>,
     protocol: Option<Protocol>,
-    known: &[(u16, Protocol, u32)],
+    meter: Option<&str>,
+    known: &[Proxy],
 ) -> Result<(i32, u32)> {
     // The DLL treats 0 as default, and an unknown proxy ID as direct.
     let Some(port) = port else { return Ok((1, 0)) }; // RULE_ACTION_DIRECT
     known
         .iter()
-        .find(|&&(p, transport, id)| p == port && Some(transport) == protocol && id != 0)
-        .map(|&(_, _, id)| (0, id)) // RULE_ACTION_PROXY
+        .find(|proxy| {
+            proxy.port == port
+                && proxy.id != 0
+                && proxy.meter.as_deref() == meter
+                && (Some(proxy.transport) == protocol
+                    || (meter.is_some()
+                        && protocol == Some(Protocol::Tcp)
+                        && proxy.transport == Protocol::Udp))
+        })
+        .map(|proxy| (0, proxy.id)) // RULE_ACTION_PROXY
         .ok_or("unknown_proxy")
 }
 
@@ -223,32 +239,47 @@ impl Bridge {
         })
     }
 
-    pub(super) fn add_proxy(&mut self, port: u16, protocol: Protocol) -> Result<()> {
+    pub(super) fn add_proxy(
+        &mut self,
+        port: u16,
+        protocol: Protocol,
+        meter: Option<&str>,
+    ) -> Result<()> {
         // Proxy configs are shared with worker threads without a write lock.
-        if self.running
-            || port == 0
-            || self
-                .proxies
-                .iter()
-                .any(|&(p, t, _)| p == port && t == protocol)
-        {
+        if self.running || port == 0 {
             return Err("invalid_proxy");
+        }
+        if self
+            .proxies
+            .iter()
+            .any(|p| p.port == port && p.transport == protocol && p.meter.as_deref() == meter)
+        {
+            return Ok(());
         }
         let kind = match protocol {
             Protocol::Tcp => 0, // HTTP CONNECT
             Protocol::Udp => 1, // SOCKS5 UDP ASSOCIATE
         };
-        // SAFETY: constant loopback address, optional credentials are NULL.
+        let tag = meter.map(|s| text(s, 33)).transpose()?;
+        let (user, password) = tag
+            .as_ref()
+            .map_or((null(), null()), |s| (c"wp".as_ptr(), s.as_ptr()));
+        // SAFETY: constant loopback address, the DLL copies both strings.
         // The last ABI argument requests proxy-side name resolution when
         // ProxyBridge has observed a hostname for this flow. No DNS rewrite
         // on the host.
         let by_name = i32::from(super::rules::DESKTOP);
         let id =
-            unsafe { (self.add_proxy)(kind, c"127.0.0.1".as_ptr(), port, null(), null(), by_name) };
-        if id == 0 || self.proxies.iter().any(|&(_, _, existing)| existing == id) {
+            unsafe { (self.add_proxy)(kind, c"127.0.0.1".as_ptr(), port, user, password, by_name) };
+        if id == 0 || self.proxies.iter().any(|p| p.id == id) {
             return Err("proxy_add_failed");
         }
-        self.proxies.push((port, protocol, id));
+        self.proxies.push(Proxy {
+            port,
+            transport: protocol,
+            id,
+            meter: meter.map(str::to_owned),
+        });
         Ok(())
     }
 
@@ -259,8 +290,9 @@ impl Bridge {
         ports: &str,
         profile_port: Option<u16>,
         protocol: Option<Protocol>,
+        meter: Option<&str>,
     ) -> Result<u32> {
-        let (action, proxy_id) = action(profile_port, protocol, &self.proxies)?;
+        let (action, proxy_id) = action(profile_port, protocol, meter, &self.proxies)?;
         let protocol = match protocol {
             Some(Protocol::Tcp) => 0,
             Some(Protocol::Udp) => 1,
@@ -352,7 +384,14 @@ mod tests {
             (12335, Tcp, 2),
             (12334, Udp, 7),
             (12336, Tcp, 0),
-        ];
+        ]
+        .map(|(port, transport, id)| Proxy {
+            port,
+            transport,
+            id,
+            meter: None,
+        });
+        let action = |port, protocol, known: &[Proxy]| super::action(port, protocol, None, known);
         assert_eq!(action(None, None, &known), Ok((1, 0)));
         assert_eq!(action(Some(12335), Some(Tcp), &known), Ok((0, 2)));
         assert_eq!(action(Some(12334), Some(Udp), &known), Ok((0, 7)));

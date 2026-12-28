@@ -75,6 +75,7 @@ import { RuleForm } from './RuleForm'
 import { RuleImport } from './RuleImport'
 import { VpnProfile } from './VpnProfile'
 import { Journal, useHistory } from './Connections'
+import { Traffic } from './Traffic'
 import type { Seen } from './history'
 import './styles.css'
 import './dialogs.css'
@@ -101,6 +102,7 @@ const navigation: [Page, LucideIcon][] = [
   ['apps', Blocks],
   ['cisco', ShieldHalf],
   ['events', BookOpenText],
+  ['traffic', Activity],
 ]
 function pageTitle(p: Pilot, page: Page) {
   return p.desktop && page === 'cisco' ? t('Рабочий VPN') : titles[page]
@@ -1313,6 +1315,7 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
               )}
             </div>
           )}
+          {page === 'traffic' && <Traffic p={p} />}
           {page === 'events' && !p.hasConnections && <Events {...view} />}
           {page === 'events' && p.hasConnections && (
             <Journal

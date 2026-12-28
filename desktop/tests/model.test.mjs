@@ -27,7 +27,7 @@ import {
   relatedApps,
 } from '../src/model.ts'
 import { startListener, checkRoute, binding, initialChoices } from '../src/routing.ts'
-import { mergeHistory } from '../src/history.ts'
+import { groupConnections, mergeHistory } from '../src/history.ts'
 import { newerRelease } from '../src/updatePolicy.ts'
 
 test('update offers accept only newer stable versions and keep display fields only', () => {
@@ -322,6 +322,25 @@ test('observations stay bounded, deduplicate sockets, preserve first sighting an
       500,
     ).length,
     500,
+  )
+})
+
+test('connection groups combine PIDs per path and keep earlier sockets and distinct copies separate', () => {
+  const first = { path: 'C:\\Apps\\Update.exe', pid: 70, present: true }
+  const earlier = { path: 'c:\\apps\\UPDATE.EXE', pid: 69, present: false }
+  const other = { path: 'C:\\Other\\Update.exe', pid: 71, present: false }
+  const bundle = { path: '/Applications/Browser.app', pid: 1, present: true }
+  const helper = { ...bundle, pid: 2 }
+  const copy = { path: '/Applications/browser.app', pid: 3, present: true }
+  const groups = groupConnections([first, other, bundle, earlier, helper, copy])
+  assert.deepEqual(
+    groups.map((g) => [g.rows, g.present]),
+    [
+      [[first, earlier], 1],
+      [[other], 0],
+      [[bundle, helper], 2],
+      [[copy], 1],
+    ],
   )
 })
 

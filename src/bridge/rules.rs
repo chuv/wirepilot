@@ -63,6 +63,9 @@ pub(super) enum Protocol {
 #[serde(deny_unknown_fields)]
 pub(super) struct Rule {
     pub id: u32,
+    // Opaque, per-plan loopback marker. Never echoed in State.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<String>,
     pub exe: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub contains: bool,
@@ -220,6 +223,15 @@ pub(super) fn validate(rules: &[Rule]) -> Result<()> {
         return Err("invalid_start");
     }
     for (i, rule) in rules.iter().enumerate() {
+        if rule.meter.as_ref().is_some_and(|s| {
+            !DESKTOP
+                || rule.action != Action::Proxy
+                || rule.port != 0
+                || s.len() != 32
+                || !s.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return Err("invalid_rule");
+        }
         if rule.id == 0 || rules[..i].iter().any(|r| r.id == rule.id) {
             return Err("invalid_id");
         }

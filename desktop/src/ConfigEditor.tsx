@@ -63,14 +63,19 @@ export function skippedInfo(value: Quota) {
   ].join(' · ')
 }
 
-function bytes(value: number) {
+const formats = {
+  ru: new Intl.NumberFormat('ru', { maximumFractionDigits: 2 }),
+  en: new Intl.NumberFormat('en', { maximumFractionDigits: 2 }),
+}
+
+export function bytes(value: number) {
   const units = [t('Б'), t('КБ'), t('МБ'), t('ГБ'), t('ТБ'), t('ПБ')]
   let i = 0
   while (value >= 1024 && i < units.length - 1) {
     i++
     value /= 1024
   }
-  return value.toLocaleString(language, { maximumFractionDigits: 2 }) + ' ' + units[i]
+  return formats[language].format(value) + ' ' + units[i]
 }
 
 export function SubscriptionInfo({ item }: { item: Provider }) {
@@ -220,6 +225,7 @@ export function ConfigEditor({ p, item, close }: Props) {
         ...item,
         ...quota(stored),
         sourceId: stored.id,
+        trafficId: item.trafficId ?? id,
         origin: stored.origin ?? item.origin,
         kind: stored.kind,
         servers: stored.servers,

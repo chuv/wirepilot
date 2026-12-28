@@ -72,6 +72,10 @@ pub(crate) fn local_path(path: &Path) -> bool {
 }
 
 pub(crate) fn open_file(path: &Path) -> crate::Result<Option<File>> {
+    open_local(path, false)
+}
+
+pub(crate) fn open_local(path: &Path, append: bool) -> crate::Result<Option<File>> {
     use std::io::ErrorKind;
     const FAILED: &str = "source_scan_failed";
     if !local_path(path) {
@@ -89,7 +93,7 @@ pub(crate) fn open_file(path: &Path) -> crate::Result<Option<File>> {
         use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = match options.read(true).open(path) {
+    let file = match options.read(true).append(append).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(FAILED),

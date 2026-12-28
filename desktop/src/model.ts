@@ -1,6 +1,6 @@
 import { t, language } from './i18n.ts'
 export type Mode = 'demo' | 'monitor'
-export type Page = 'home' | 'providers' | 'apps' | 'cisco' | 'events' | 'settings'
+export type Page = 'home' | 'providers' | 'apps' | 'cisco' | 'events' | 'traffic' | 'settings'
 export const countries = {
   get nl() {
     return t('Нидерланды')
@@ -98,6 +98,8 @@ export interface Provider extends ProviderOptions {
   origin?: string
   kind?: SourceKind
   sourceId?: string
+  // Keep the first source UUID on refresh. Numeric provider IDs can be reused.
+  trafficId?: string
   servers?: number
   upload?: number
   download?: number
@@ -201,6 +203,9 @@ export const titles: Record<Page, string> = {
   cisco: 'Cisco VPN',
   get events() {
     return t('Журнал')
+  },
+  get traffic() {
+    return t('Трафик')
   },
   get settings() {
     return t('Настройки')
@@ -570,6 +575,8 @@ export function decodePlan(mode: Mode, text: string | null, mac = false) {
     )
   }
   const sources = c.providers.flatMap((p) => (p.sourceId === undefined ? [] : [p.sourceId]))
+  const usage = c.providers.filter((p) => p.sourceId).map((p) => p.trafficId ?? p.sourceId)
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
   const id = (v: number) => Number.isSafeInteger(v) && v > 0 && v < 0xffff_ffff
   if (
     typeof c.auto !== 'boolean' ||
@@ -585,6 +592,7 @@ export function decodePlan(mode: Mode, text: string | null, mac = false) {
     !Array.isArray(c.rules) ||
     c.providers.length > 16 ||
     new Set(sources).size !== sources.length ||
+    new Set(usage).size !== usage.length ||
     c.rules.length > 64 ||
     [c.providers, c.rules].some((list) => new Set(list.map((r) => r.id)).size !== list.length) ||
     c.providers.some(
@@ -613,10 +621,9 @@ export function decodePlan(mode: Mode, text: string | null, mac = false) {
               (c) => typeof c !== 'string' || (c !== 'local' && !/^[a-z]{2}$/.test(c)),
             ))) ||
         (p.kind !== undefined && !Object.hasOwn(kindLabels, p.kind)) ||
-        (p.sourceId !== undefined &&
-          (mode !== 'monitor' ||
-            !p.kind ||
-            !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(p.sourceId))) ||
+        (p.trafficId !== undefined &&
+          (!p.sourceId || typeof p.trafficId !== 'string' || !uuid.test(p.trafficId))) ||
+        (p.sourceId !== undefined && (mode !== 'monitor' || !p.kind || !uuid.test(p.sourceId))) ||
         (p.servers !== undefined && (!Number.isSafeInteger(p.servers) || p.servers < 0)) ||
         (p.skip_reasons !== undefined &&
           (!p.skip_reasons ||

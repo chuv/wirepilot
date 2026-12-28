@@ -3231,6 +3231,7 @@ test('OpenConnect runs independently of Cisco, with native-only settings and exp
   assert.equal(await button('Этот компьютер').count(), 0)
   await button('Журнал').click()
   await page.getByLabel('Поиск соединений').fill('OpenConnect')
+  await page.locator('button.group-summary').click()
   await page.getByText('Адаптер OpenConnect', { exact: true }).waitFor()
   await button('Обзор').click()
   await tunnel.click()
@@ -3522,6 +3523,94 @@ test('every page fits a compact desktop and a narrow preview', async (t) => {
   }
 })
 
+test('journal groups filtered connections, expands per app and remembers the timeline', async (t) => {
+  const { page, button } = await open(t, false, true)
+  await button('Журнал').click()
+  assert.equal(await button('По приложениям').getAttribute('aria-pressed'), 'true')
+  const groups = page.locator('button.group-summary')
+  const discord = groups.filter({ hasText: 'Discord.exe' })
+  const details = page.locator('.conn-detail:not(.conn-header)')
+  assert.equal(await discord.count(), 1)
+  assert.equal(await groups.filter({ hasText: 'Update.exe' }).count(), 2)
+  assert.equal(await discord.getAttribute('aria-expanded'), 'false')
+  assert.equal(await details.count(), 0)
+  await discord.press('Enter')
+  assert.equal(await discord.getAttribute('aria-expanded'), 'true')
+  assert.equal(await details.count(), 3)
+  assert.equal(await details.filter({ hasText: 'ранее' }).count(), 1)
+  assert.deepEqual(await details.locator('.conn-pid').allTextContents(), ['PID 3600', 'PID 3601', 'PID 3600'])
+  for (const width of [860, 390]) {
+    await page.setViewportSize({ width, height: 700 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  }
+  await page.getByLabel('Фильтр соединений').selectOption('current')
+  assert.equal(await details.count(), 2)
+  const search = page.getByLabel('Поиск соединений')
+  await search.fill('3601')
+  assert.equal(await groups.count(), 1)
+  assert.equal(await details.count(), 1)
+  await details.getByText('203.0.113.41:443').waitFor()
+  await search.fill('203.0.113.41')
+  assert.equal(await details.count(), 1)
+  await discord.click()
+  assert.equal(await details.count(), 0)
+  await button('Лента').click()
+  const feed = page.locator('.conn-row:not(.conn-header)')
+  assert.equal(await groups.count(), 0)
+  assert.equal(await feed.count(), 1)
+  await feed.getByText('203.0.113.41:443').waitFor()
+  await page.reload()
+  await button('Журнал').click()
+  assert.equal(await button('Лента').getAttribute('aria-pressed'), 'true')
+  assert.equal(await feed.filter({ hasText: 'Discord.exe' }).count(), 3)
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /203\.0\.113|52115|3601/)
+  await button('По приложениям').click()
+  assert.equal(await discord.count(), 1)
+})
+
+test('the journal pages apps independently of sockets and keeps an app open across snapshots', async (t) => {
+  const { page, button } = await open(t, true, true, 'en-US')
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    api.invoke = async (method, args) => {
+      if (method !== 'connections') return invoke(method, args)
+      const sockets = Array.from({ length: 140 }, (_, i) => ({
+        path: i < 80 ? 'C:\\Apps\\Browser.exe' : 'C:\\Apps\\Tool' + i + '.exe',
+        pid: 1200 + i,
+        local: '192.0.2.1',
+        localPort: 5200 + i,
+        remote: '192.0.2.12',
+        remotePort: 443,
+        network: 'other',
+        state: 'established',
+      }))
+      return window.updated ? sockets.slice(79) : sockets
+    }
+  })
+  await button('Log').click()
+  await button('By app').waitFor()
+  const groups = page.locator('button.group-summary')
+  const app = groups.filter({ hasText: 'Browser.exe' })
+  await app.click()
+  assert.equal(await groups.count(), 60)
+  const details = page.locator('.conn-detail:not(.conn-header)')
+  assert.equal(await details.count(), 80)
+  assert.ok(await page.locator('.conn-details').evaluate((e) => e.scrollHeight > e.clientHeight))
+  await button('Show more').click()
+  assert.equal(await groups.count(), 61)
+  await page.evaluate(() => {
+    window.updated = true
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await details.filter({ hasText: 'earlier' }).first().waitFor()
+  assert.equal(await app.getAttribute('aria-expanded'), 'true')
+  assert.equal(await details.count(), 80)
+  await page.getByLabel('Filter connections').selectOption('current')
+  assert.equal(await details.count(), 1)
+  await details.getByText('192.0.2.1:5279').waitFor()
+})
+
 test('journal → WebStorm adds selected child paths as a batch and scopes Discord update', async (t) => {
   const { page, button, dialog } = await open(t)
   await button('Журнал').click()
@@ -3652,6 +3741,7 @@ test('native observations remain transient, unverified routes are separate from 
   })
   assert.equal(await page.evaluate(() => window.calls.includes('connections')), false)
   await button('Журнал').click()
+  await page.locator('button.group-summary').filter({ hasText: 'journal.exe' }).click()
   await page.getByText('192.0.2.22:443').waitFor()
   await page.getByText('Адаптер Cisco', { exact: true }).waitFor()
   await page.getByText('Нет правила', { exact: true }).waitFor()

@@ -84,21 +84,24 @@ impl Session {
         require_online(&plan, &Request::Status {})?;
         let mut bridge = Bridge::load()?;
         let required = Listeners::from_rules(&plan.rules);
-        for listener in &plan.profiles {
-            bridge.add_proxy(listener.port, Protocol::Tcp)?;
-            if plan
-                .rules
-                .iter()
-                .any(|r| r.protocol == Protocol::Udp && r.profile_port == Some(listener.port))
-            {
-                bridge.add_proxy(listener.port, Protocol::Udp)?;
-            }
+        for rule in &plan.rules {
+            let Some(port) = rule.profile_port else {
+                continue;
+            };
+            // One SOCKS5 configuration can carry both transports. A TCP-only
+            // plan must keep using HTTP so the DLL never opens its UDP relay.
+            let transport = if rule.meter.is_some() && required.udp4 {
+                Protocol::Udp
+            } else {
+                rule.protocol
+            };
+            bridge.add_proxy(port, transport, rule.meter.as_deref())?;
         }
-        bridge.add_rule(&rules::system_list(&plan.rules), "*", "*", None, None)?;
-        bridge.add_rule("*", &routes.hosts(), "*", None, None)?;
+        bridge.add_rule(&rules::system_list(&plan.rules), "*", "*", None, None, None)?;
+        bridge.add_rule("*", &routes.hosts(), "*", None, None, None)?;
         if rules::DESKTOP {
             let ports = rules::RESERVED_PORTS.map(|p| p.to_string()).join(";");
-            bridge.add_rule("*", "*", &ports, None, None)?;
+            bridge.add_rule("*", "*", &ports, None, None, None)?;
         }
         let mut native_ids = BTreeMap::new();
         for rule in &plan.rules {
@@ -108,6 +111,7 @@ impl Session {
                 &rule.ports(),
                 rule.profile_port,
                 Some(rule.protocol),
+                rule.meter.as_deref(),
             )?;
             // AddRule always enables the entry. Finish the entire initial
             // policy before starting packet processing, including disabled rows.

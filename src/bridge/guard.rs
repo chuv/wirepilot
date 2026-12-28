@@ -578,6 +578,7 @@ mod tests {
     #[test]
     fn udp_guard_preserves_the_exact_destination_and_program() {
         let rule = Rule {
+            meter: None,
             id: 1,
             exe: r"C:\apps\voice.exe".into(),
             contains: false,
@@ -611,6 +612,7 @@ mod tests {
     #[test]
     fn transition_uses_either_first_match_and_includes_disabled_ports() {
         let make = |action: Action, enabled| Rule {
+            meter: None,
             id: 1,
             exe: r"C:\test.exe".into(),
             contains: false,
@@ -664,6 +666,7 @@ mod tests {
     #[test]
     fn public_udp_guard_keeps_name_and_reserved_exceptions() {
         let rule = Rule {
+            meter: None,
             id: 1,
             exe: "media.exe".into(),
             contains: false,

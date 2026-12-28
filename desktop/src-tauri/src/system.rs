@@ -50,6 +50,11 @@ pub fn cisco() -> Result<Cisco, &'static str> {
 #[cfg(windows)]
 pub(crate) use windows::active_adapters;
 #[cfg(windows)]
+pub(crate) fn client_lookup() -> Option<impl FnMut(u32) -> Option<String>> {
+    let mut lookup = windows::Lookup::new()?;
+    Some(move |pid| lookup.image(pid).map(|image| image.path))
+}
+#[cfg(windows)]
 pub use windows::{applications, cisco};
 
 #[cfg(target_os = "macos")]

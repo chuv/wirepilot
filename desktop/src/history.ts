@@ -11,6 +11,24 @@ export interface Socket {
 
 export type Seen = Socket & { key: string; time: number; present: boolean }
 
+// Multiple processes can share an executable. A filename alone would merge
+// unrelated helpers (e.g. Update.exe) and give them the wrong rule editor.
+export function groupConnections<T extends Seen>(rows: T[]) {
+  const groups = new Map<string, { key: string; rows: T[]; present: number }>()
+  for (const row of rows) {
+    // macOS snapshots already resolve nested helpers to the outer .app.
+    const key = row.path.startsWith('/') ? row.path : row.path.toLowerCase()
+    let group = groups.get(key)
+    if (!group) {
+      group = { key, rows: [], present: 0 }
+      groups.set(key, group)
+    }
+    group.rows.push(row)
+    if (row.present) group.present++
+  }
+  return [...groups.values()]
+}
+
 // A snapshot says nothing about sockets shorter than a poll interval. Remember
 // the last observation, never synthesize an open/close event or an exit IP.
 export function mergeHistory(previous: Seen[], snapshot: Socket[], time: number) {

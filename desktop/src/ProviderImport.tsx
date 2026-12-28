@@ -332,6 +332,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
           servers: stored.servers,
           origin: stored.origin,
           sourceId: demo ? undefined : stored.id,
+          trafficId: old?.trafficId ?? old?.sourceId,
           selected: 0,
         }
         if (row.skipped) skipped.push(row)

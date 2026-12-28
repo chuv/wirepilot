@@ -2,6 +2,7 @@
 //! One client TCP control connection owns one loopback datagram endpoint.
 //! Only the upstream association is replaced when the active provider changes.
 use super::Listener;
+use super::public::{Exit, Target};
 #[cfg(windows)]
 use crate::session::windows;
 use std::io;
@@ -10,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
+#[cfg(test)]
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 #[cfg(windows)]
@@ -17,7 +19,6 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_TCP_STATE_ESTAB, MIB_TCPROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
 
-type Target = watch::Receiver<Option<Listener>>;
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const HELLO: [u8; 3] = [5, 1, 0];
 const ACCEPT: [u8; 2] = [5, 0];
@@ -87,6 +88,15 @@ fn udp_owned(rows: &[MIB_UDPROW_OWNER_PID], port: u16, pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+pub(super) fn client_pid(peer: SocketAddr, local: SocketAddr) -> Option<u32> {
+    owner(
+        &windows::tcp_rows(TCP_TABLE_OWNER_PID_ALL).ok()?,
+        loopback(peer).ok()?,
+        loopback(local).ok()?,
+    )
+}
+
+#[cfg(windows)]
 pub(super) async fn peer_pid(stream: &TcpStream) -> io::Result<u32> {
     let peer = loopback(stream.peer_addr()?)?;
     let local = loopback(stream.local_addr()?)?;
@@ -123,7 +133,7 @@ async fn expect(reader: &mut (impl AsyncRead + Unpin), want: &[u8]) -> io::Resul
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 async fn negotiate_client(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
     expect(stream, &HELLO).await?;
     stream.write_all(&ACCEPT).await?;
@@ -132,15 +142,14 @@ async fn negotiate_client(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) ->
 
 // The private extension already authenticated. Negotiate a separate
 // connection to the verified worker without exposing the session marker.
-#[cfg(target_os = "macos")]
 pub(super) async fn connect_tcp(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    request: [u8; 10],
+    request: &[u8],
 ) -> io::Result<()> {
     timeout(HANDSHAKE, async {
         stream.write_all(&HELLO).await?;
         expect(stream, &ACCEPT).await?;
-        stream.write_all(&request).await
+        stream.write_all(request).await
     })
     .await?
 }
@@ -180,9 +189,7 @@ async fn relay_pid(stream: &TcpStream) -> io::Result<u32> {
 async fn accept(stream: &mut TcpStream) -> io::Result<Frontend> {
     #[cfg(windows)]
     let pid = relay_pid(stream).await?;
-    // The Mac caller already verified the authenticated UDP ASSOCIATE.
-    #[cfg(windows)]
-    negotiate_client(stream).await?;
+    // Both private gateways have already authenticated the UDP request.
     let data = UdpSocket::bind((LOCAL, 0)).await?;
     stream
         .write_all(&success(data.local_addr()?.port()))
@@ -248,7 +255,7 @@ fn valid(packet: &[u8]) -> bool {
 // with an identical PID and port is still a new generation.
 fn current_io<T>(
     epoch: &Target,
-    expected: Option<Listener>,
+    expected: Option<Exit>,
     action: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<Option<T>> {
     let value = epoch.borrow();
@@ -273,7 +280,7 @@ impl Frontend {
     fn packet(
         &self,
         epoch: &Target,
-        expected: Listener,
+        expected: Exit,
         backend: &UdpSocket,
         outbound: bool,
         buf: &mut [u8],
@@ -293,10 +300,11 @@ impl Frontend {
     async fn relay(
         &mut self,
         epoch: &Target,
-        expected: Listener,
+        expected: Exit,
         backend: &UdpSocket,
         dst: SocketAddrV4,
         buf: &mut [u8],
+        meter: &crate::traffic::Meter,
     ) -> io::Result<()> {
         loop {
             let outbound = tokio::select! {
@@ -325,7 +333,7 @@ impl Frontend {
             let verified = tokio::task::spawn_blocking(move || {
                 windows::udp_rows().is_ok_and(|rows| {
                     udp_owned(&rows, client.port(), pid)
-                        && udp_owned(&rows, dst.port(), expected.pid)
+                        && udp_owned(&rows, dst.port(), expected.listener.pid)
                 })
             })
             .await?;
@@ -334,7 +342,7 @@ impl Frontend {
                 let first = self.client.is_none();
                 let relay = self.data.local_addr()?.port();
                 tokio::task::spawn_blocking(move || {
-                    super::sockets::owns_udp(expected.pid, dst.port()).unwrap_or(false)
+                    super::sockets::owns_udp(expected.listener.pid, dst.port()).unwrap_or(false)
                         && (!first
                             || super::sockets::extension_udp(client.port(), relay).unwrap_or(false))
                 })
@@ -397,6 +405,10 @@ impl Frontend {
                         }
                     }
                 })?;
+                if sent == Some(size) {
+                    // packet() has validated the complete IPv4 or IPv6 header.
+                    meter.add(outbound, size - if buf[3] == 1 { 10 } else { 22 });
+                }
                 let counter = match (sent == Some(size), outbound) {
                     (true, true) => &SENT,
                     (true, false) => &RECEIVED,
@@ -431,7 +443,7 @@ async fn step<T>(
     }
 }
 
-pub(super) async fn serve(mut client: TcpStream, mut target: Target) {
+pub(super) async fn serve(mut client: TcpStream, mut target: Target, app: Option<String>) {
     let Ok(Ok(mut front)) = timeout(HANDSHAKE, accept(&mut client)).await else {
         return;
     };
@@ -443,7 +455,7 @@ pub(super) async fn serve(mut client: TcpStream, mut target: Target) {
     loop {
         let active = *target.borrow_and_update();
         let epoch = target.clone();
-        let Some(expected) = active.filter(|v| v.pid != 0 && v.port != 0) else {
+        let Some(expected) = active.filter(|v| v.listener.pid != 0 && v.listener.port != 0) else {
             pause = RETRY;
             match step(&mut client, &mut target, front.data.readable()).await {
                 Step::Closed | Step::Ready(Err(_)) => return,
@@ -467,7 +479,7 @@ pub(super) async fn serve(mut client: TcpStream, mut target: Target) {
         let opened = match step(
             &mut client,
             &mut target,
-            timeout(HANDSHAKE, connect(expected)),
+            timeout(HANDSHAKE, connect(expected.listener)),
         )
         .await
         {
@@ -482,11 +494,12 @@ pub(super) async fn serve(mut client: TcpStream, mut target: Target) {
             drop(retired.take());
             let mut end = [0u8; 1];
             let start = std::time::Instant::now();
+            let meter = crate::traffic::meter(expected.provider, app.as_deref());
             let run = async {
                 tokio::select! {
                     biased;
                     _ = backend.control.read(&mut end) => {},
-                    _ = front.relay(&epoch,expected,&backend.data,backend.address,&mut buf) => {},
+                    _ = front.relay(&epoch,expected,&backend.data,backend.address,&mut buf,&meter) => {},
                 }
             };
             let changed = match step(&mut client, &mut target, run).await {
@@ -529,9 +542,12 @@ mod tests {
             .block_on(async {
                 let (pb, mut client) = tokio::io::duplex(16);
                 let (tx, mut rx) = watch::channel(None);
-                let target = Listener {
-                    port: 42001,
-                    pid: 8,
+                let target = Exit {
+                    listener: Listener {
+                        port: 42001,
+                        pid: 8,
+                    },
+                    provider: uuid::Uuid::nil(),
                 };
                 assert_eq!(step(&mut client, &mut rx, ready(())).await, Step::Ready(()));
                 tx.send(Some(target)).unwrap();
@@ -574,7 +590,7 @@ mod tests {
             .block_on(async {
                 let (mut client, mut worker) = tokio::io::duplex(1);
                 let req = [5, 1, 0, 1, 20, 10, 0, 1, 1, 187];
-                let (result, ()) = tokio::join!(connect_tcp(&mut client, req), async {
+                let (result, ()) = tokio::join!(connect_tcp(&mut client, &req), async {
                     expect(&mut worker, &HELLO).await.unwrap();
                     worker.write_all(&ACCEPT).await.unwrap();
                     expect(&mut worker, &req).await.unwrap();
@@ -583,7 +599,7 @@ mod tests {
 
                 let (mut client, mut worker) = tokio::io::duplex(32);
                 worker.write_all(&[5, 2]).await.unwrap();
-                assert!(connect_tcp(&mut client, req).await.is_err());
+                assert!(connect_tcp(&mut client, &req).await.is_err());
                 client.shutdown().await.unwrap();
                 let mut sent = Vec::new();
                 worker.read_to_end(&mut sent).await.unwrap();
@@ -729,13 +745,19 @@ mod tests {
 
     #[test]
     fn old_replies_never_cross_a_generation_even_with_the_same_pid_and_port() {
-        let first = Listener {
-            port: 52000,
-            pid: 8,
+        let first = Exit {
+            listener: Listener {
+                port: 52000,
+                pid: 8,
+            },
+            provider: uuid::Uuid::nil(),
         };
-        let second = Listener {
-            port: 52000,
-            pid: 9,
+        let second = Exit {
+            listener: Listener {
+                port: 52000,
+                pid: 9,
+            },
+            provider: uuid::Uuid::nil(),
         };
         let (tx, mut rx) = watch::channel(Some(first));
         let mut sent = 0;
@@ -762,9 +784,12 @@ mod tests {
 
     #[test]
     fn a_stale_discard_loop_cannot_consume_the_first_request_after_activation() {
-        let provider = Listener {
-            port: 52000,
-            pid: 8,
+        let provider = Exit {
+            listener: Listener {
+                port: 52000,
+                pid: 8,
+            },
+            provider: uuid::Uuid::nil(),
         };
         let (tx, mut rx) = watch::channel(None);
         let stale = rx.clone();

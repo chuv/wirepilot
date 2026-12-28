@@ -16,6 +16,8 @@ pub(crate) use mac_relay::available as interception_available;
 use mac_relay::{Input, Relay};
 #[cfg(windows)]
 mod rules;
+#[cfg(windows)]
+mod win_relay;
 use bundle::Bundle;
 pub use bundle::available;
 #[cfg(windows)]
@@ -427,6 +429,7 @@ pub fn ping_node(
         None
     };
     let selection = Selection {
+        traffic_id: None,
         provider: 1,
         port: 0,
         source: id.to_owned(),
@@ -523,6 +526,8 @@ fn measure_saved(
 #[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Selection {
+    #[serde(default)]
+    traffic_id: Option<String>,
     port: u16,
     provider: u32,
     source: String,
@@ -835,7 +840,14 @@ impl Session {
         // no client stream can be sent to a candidate while it is unverified.
         self.current()?;
         let front = self.front.as_ref().ok_or("profile_offline")?;
-        front.select(Some(next.owner.listener));
+        let provider =
+            uuid::Uuid::parse_str(selection.traffic_id.as_ref().unwrap_or(&selection.source))
+                .or_else(|_| uuid::Uuid::parse_str(&selection.source))
+                .unwrap_or_default();
+        front.select(Some(public::Exit {
+            listener: next.owner.listener,
+            provider,
+        }));
         self.observation.promoted = true;
         self.selection = Some(selection);
         self.suspended = false;
@@ -1208,6 +1220,7 @@ mod tests {
 
     fn manual_trial() -> (Selection, Value) {
         let selection = Selection {
+            traffic_id: None,
             port: 0,
             provider: 1,
             source: "synthetic".into(),
@@ -1423,6 +1436,7 @@ mod tests {
     #[test]
     fn automatic_dns_retry_is_limited_to_public_names_and_one_lookup_error() {
         let mut s = Selection {
+            traffic_id: None,
             port: 42000,
             provider: 1,
             source: String::new(),
@@ -1468,6 +1482,7 @@ mod tests {
     fn dead_exit_has_no_forwarder_but_retains_selection_until_shutdown() {
         let mut s = Session {
             selection: Some(Selection {
+                traffic_id: None,
                 port: 42000,
                 provider: 1,
                 source: "synthetic".into(),

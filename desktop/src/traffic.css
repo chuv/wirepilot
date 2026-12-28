@@ -1,0 +1,208 @@
+.traffic-tools,
+.traffic-row > span:first-child,
+.traffic-share,
+.traffic-summary small {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.traffic-tools {
+  justify-content: space-between;
+}
+.traffic-tools .tabs button {
+  flex: auto;
+  padding-inline: 13px;
+}
+.traffic-summary,
+.traffic-row {
+  display: grid;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.panel.traffic-summary {
+  grid-template-columns: repeat(3, 1fr);
+  padding-block: 21px;
+  background: linear-gradient(110deg, #132827, var(--panel) 70%);
+  border-color: #293d3d;
+}
+.traffic-summary > div + div {
+  border-left: 1px solid #2b3a3f;
+  padding-left: 12%;
+}
+.traffic-summary small {
+  color: #c4cdd7;
+  font-weight: 500;
+  gap: 5px;
+}
+.traffic-summary strong {
+  display: block;
+  font-size: clamp(20px, 2.2vw, 29px);
+  font-weight: 600;
+  letter-spacing: -0.75px;
+  margin-top: 5px;
+}
+.traffic-summary > div:first-child strong,
+.traffic-summary .lucide-arrow-down {
+  color: var(--accent);
+}
+.traffic-summary .lucide-arrow-up {
+  color: #95bbff;
+}
+.traffic-list .traffic-tools {
+  margin-block: 17px;
+  flex-wrap: wrap;
+}
+.traffic-row {
+  grid-template-columns: minmax(0, 1.65fr) minmax(75px, 1fr) repeat(3, minmax(105px, 0.75fr));
+  gap: 15px;
+  width: 100%;
+  min-height: 57px;
+  text-align: right;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.traffic-row > span:first-child {
+  min-width: 0;
+  text-align: left;
+}
+.traffic-row b {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.traffic-row .app-icon {
+  width: 26px;
+  height: 26px;
+}
+.traffic-row svg.lucide,
+.traffic-row > span:not(:first-child) {
+  color: var(--quiet);
+}
+.traffic-row > span:nth-child(3),
+.traffic-row > span:nth-child(4) {
+  color: #c9d1da;
+}
+.traffic-group {
+  border-top: 1px solid var(--rowline);
+}
+.traffic-group button:hover b,
+.traffic-group button[aria-expanded='true'] b {
+  color: var(--accent);
+}
+.traffic-share {
+  justify-content: flex-end;
+  gap: 0;
+  font-size: 12px;
+}
+.traffic-bar {
+  flex: 1;
+  margin-right: auto;
+  max-width: calc(100% - 49px);
+  background: #2b333c;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.traffic-bar i {
+  display: block;
+  background: var(--accent);
+  height: 6px;
+  border-radius: inherit;
+}
+.traffic-header {
+  color: var(--quiet);
+  font-size: 12px;
+  min-height: 33px;
+}
+.traffic-detail {
+  font-size: 12px;
+  min-height: 36px;
+}
+.traffic-detail:last-child {
+  margin-bottom: 12px;
+}
+.traffic-detail > span:first-child {
+  padding-left: 31px;
+}
+.traffic-detail .app-icon {
+  width: 20px;
+  height: 20px;
+}
+.traffic-detail b {
+  font-size: 12px;
+  color: #c9d1da;
+  font-weight: 490;
+}
+.traffic-detail .traffic-bar i {
+  background: #829bc3;
+  height: 4px;
+}
+@media (max-width: 795px) {
+  .traffic-tools .tabs button {
+    padding-inline: 9px;
+  }
+  .traffic-row {
+    grid-template-columns: minmax(0, 1fr) 42px repeat(3, minmax(90px, 0.5fr));
+    gap: 8px;
+    font-size: 12px;
+  }
+  .traffic-bar {
+    display: none;
+  }
+}
+@media (max-width: 595px) {
+  .traffic-period {
+    flex-wrap: wrap;
+    flex: 1;
+  }
+  .traffic-tools .traffic-period button {
+    flex: 1 0 22%;
+  }
+  .panel.traffic-summary {
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    padding-block: 15px;
+  }
+  .traffic-summary > div:first-child {
+    grid-column: 1 / -1;
+  }
+  .traffic-summary > div:nth-child(2) {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .traffic-summary strong {
+    font-size: 17px;
+  }
+  .traffic-summary > div:first-child strong {
+    font-size: 22px;
+  }
+  .traffic-row {
+    grid-template-columns: repeat(3, 1fr);
+    padding: 9px 0;
+    gap: 8px 4px;
+    font-size: 11px;
+  }
+  .traffic-row > span:first-child {
+    grid-column: 1 / span 2;
+  }
+  .traffic-row > span:nth-child(3) {
+    text-align: left;
+  }
+  .traffic-row > span:nth-child(4) {
+    text-align: center;
+  }
+  .traffic-row > span:nth-child(3)::before {
+    content: '↓ ';
+    color: var(--accent);
+  }
+  .traffic-row > span:nth-child(4)::before {
+    content: '↑ ';
+    color: #95bbff;
+  }
+  .traffic-header > span:nth-child(n + 3) {
+    display: none;
+  }
+  .traffic-tools .tabs button {
+    padding-inline: 6px;
+    font-size: 11.5px;
+  }
+}
