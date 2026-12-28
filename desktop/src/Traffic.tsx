@@ -1,6 +1,15 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Server, Trash2 } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  ChevronUp,
+  Server,
+  Trash2,
+} from 'lucide-react'
 import { AppIcon } from './Art'
 import { bytes } from './ConfigEditor'
 import { Question } from './Forms'
@@ -23,10 +32,36 @@ type Dimension = 'app' | 'provider'
 type Amount = { up: number; down: number }
 type Row = Amount & { app: string; provider: string }
 type Snapshot = { rows: Row[]; since: number; saved: boolean; partial?: boolean }
-type Group = Amount & { id: string; rows: Row[] }
+type Line = Amount & { id: string }
+type Group = Line & { rows: Line[] }
+type Column = 'name' | 'share' | 'down' | 'up' | 'total'
+type Sort = { column: Column; ascending: boolean }
 
 const total = (a: Amount) => a.down + a.up
-const largestFirst = (a: Amount, b: Amount) => total(b) - total(a)
+const providerName = (id: string, provider?: Provider) =>
+  provider?.title ?? t('Удалённый провайдер') + ' · ' + id.slice(0, 6)
+
+function appInfo(id: string) {
+  const info = application(/\.app$/i.test(id) ? '/' + id : id)
+  return { key: info.key, title: id.startsWith('∗') ? id : info.title || t('Приложение неизвестно') }
+}
+
+function ordered<T extends Line>(rows: T[], sort: Sort, by: Dimension, providers: Map<string, Provider>) {
+  if (rows.length < 2) return rows
+  const { column, ascending } = sort
+  const direction = ascending ? 1 : -1
+  if (column === 'name') {
+    const collator = new Intl.Collator(language, { numeric: true, sensitivity: 'base' })
+    const named = rows.map((row) => ({
+      row,
+      name: by === 'app' ? appInfo(row.id).title : providerName(row.id, providers.get(row.id)),
+    }))
+    return named.sort((a, b) => direction * collator.compare(a.name, b.name)).map(({ row }) => row)
+  }
+  // Shares have the same denominator. Sort before rounding percentages or formatting units.
+  const amount = column === 'share' || column === 'total' ? total : (row: Amount) => row[column]
+  return [...rows].sort((a, b) => direction * (amount(a) - amount(b)))
+}
 
 function breakdown(rows: Row[], by: Dimension) {
   const groups = new Map<string, Group>()
@@ -39,14 +74,13 @@ function breakdown(rows: Row[], by: Dimension) {
       group = { id, down: 0, up: 0, rows: [] }
       groups.set(id, group)
     }
-    group.rows.push(row)
+    group.rows.push({ id: by === 'app' ? row.provider : row.app, down: row.down, up: row.up })
     group.down += row.down
     group.up += row.up
     sum.down += row.down
     sum.up += row.up
   }
-  for (const group of groups.values()) group.rows.sort(largestFirst)
-  return { sum, groups: [...groups.values()].sort(largestFirst) }
+  return { sum, groups: [...groups.values()] }
 }
 
 function sample(period: Period): Snapshot {
@@ -123,7 +157,7 @@ const Identity = memo(function Identity({
   id: string
 }) {
   if (!app) {
-    const title = provider?.title ?? t('Удалённый провайдер') + ' · ' + id.slice(0, 6)
+    const title = providerName(id, provider)
     return (
       <>
         <Server size={18} />
@@ -131,13 +165,11 @@ const Identity = memo(function Identity({
       </>
     )
   }
-  const info = application(/\.app$/i.test(id) ? '/' + id : id)
+  const info = appInfo(id)
   return (
     <>
       <AppIcon kind={info.key} />
-      <b title={id || t('Приложение неизвестно')}>
-        {id.startsWith('∗') ? id : info.title || t('Приложение неизвестно')}
-      </b>
+      <b title={id || info.title}>{info.title}</b>
     </>
   )
 })
@@ -152,11 +184,34 @@ function TrafficTable({
   providers: Map<string, Provider>
 }) {
   const [by, setBy] = useState<Dimension>('app')
+  const [sort, setSort] = useState<Sort>({ column: 'total', ascending: false })
   const [expanded, expand] = useState<string>()
   const [limit, more] = useState(40)
   const [detailLimit, moreDetails] = useState(40)
   const live = period === 'live'
-  const { groups, sum } = useMemo(() => breakdown(snapshot?.rows ?? [], by), [snapshot, by])
+  const { groups: rows, sum } = useMemo(() => breakdown(snapshot?.rows ?? [], by), [snapshot, by])
+  const groups = useMemo(() => ordered(rows, sort, by, providers), [rows, sort, by, providers])
+  const details = useMemo(() => {
+    if (expanded === undefined) return []
+    const group = rows.find((row) => row.id === expanded)
+    return ordered(group?.rows ?? [], sort, by === 'app' ? 'provider' : 'app', providers)
+  }, [rows, expanded, sort, by, providers])
+  const heading = (column: Column, label: string) => {
+    const active = sort.column === column
+    const ascending = active ? !sort.ascending : column === 'name'
+    const Icon = !active ? ChevronsUpDown : sort.ascending ? ChevronUp : ChevronDown
+    return (
+      <button
+        aria-pressed={active}
+        aria-description={active ? (sort.ascending ? t('По возрастанию') : t('По убыванию')) : undefined}
+        title={ascending ? t('Сортировать по возрастанию') : t('Сортировать по убыванию')}
+        onClick={() => setSort({ column, ascending })}
+      >
+        {label}
+        <Icon size={14} aria-hidden="true" />
+      </button>
+    )
+  }
   const value = (n: number) => bytes(n) + (live ? t('/с') : '')
   const amounts = (amount: Amount) => {
     const percent = (total(amount) / total(sum)) * 100
@@ -222,11 +277,11 @@ function TrafficTable({
           </small>
         </div>
         <div className="traffic-row traffic-header">
-          <span>{apps ? t('Приложение') : t('Провайдер')}</span>
-          <span>{t('Доля')}</span>
-          <span>{t('Приём')}</span>
-          <span>{t('Отдача')}</span>
-          <span>{t('Всего')}</span>
+          {heading('name', apps ? t('Приложение') : t('Провайдер'))}
+          {heading('share', t('Доля'))}
+          {heading('down', t('Приём'))}
+          {heading('up', t('Отдача'))}
+          {heading('total', t('Всего'))}
         </div>
         {!groups.length && (
           <div className="empty">
@@ -253,17 +308,14 @@ function TrafficTable({
                 {amounts(group)}
               </button>
               {open &&
-                group.rows.slice(0, detailLimit).map((row) => {
-                  const id = apps ? row.provider : row.app
-                  return (
-                    <div className="traffic-row traffic-detail" key={id}>
-                      <span>
-                        <Identity app={!apps} id={id} provider={providers.get(id)} />
-                      </span>
-                      {amounts(row)}
-                    </div>
-                  )
-                })}
+                details.slice(0, detailLimit).map((row) => (
+                  <div className="traffic-row traffic-detail" key={row.id}>
+                    <span>
+                      <Identity app={!apps} id={row.id} provider={providers.get(row.id)} />
+                    </span>
+                    {amounts(row)}
+                  </div>
+                ))}
               {open && group.rows.length > detailLimit && (
                 <button className="more text-btn" onClick={() => moreDetails(detailLimit + 40)}>
                   {t('Показать ещё')}
@@ -287,11 +339,15 @@ export function Traffic({ p }: { p: Pilot }) {
   const [confirming, confirm] = useState(false)
   const demo = p.mode === 'demo'
   const { snapshot, error, reset } = useTraffic(period, p.visible && !confirming, demo)
-  const providers = new Map(
-    p.config.providers.map((item) => [
-      demo ? String(item.id) : (item.trafficId ?? item.sourceId ?? ''),
-      item,
-    ]),
+  const providers = useMemo(
+    () =>
+      new Map(
+        p.config.providers.map((item) => [
+          demo ? String(item.id) : (item.trafficId ?? item.sourceId ?? ''),
+          item,
+        ]),
+      ),
+    [demo, p.config.providers],
   )
   return (
     <>
