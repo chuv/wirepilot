@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { FolderOpen, Search, Trash2 } from 'lucide-react'
 import { AppIcon } from './Art'
+import { smartProxyStore } from './browser'
+import { SmartProxyHint } from './SmartProxyHint'
 import { Modal, Question, Switch, Target } from './Forms'
 import { ruleLabel, type Seen } from './history'
 import {
@@ -85,6 +87,7 @@ export function RuleForm({
     ...(protocol ? { protocol } : {}),
   }
   const current = application(path)
+  const store = match === 'contains' ? undefined : smartProxyStore(draft.path)
   const pattern = match !== 'exact'
   const inventory = p.apps
 
@@ -436,6 +439,7 @@ export function RuleForm({
           {t('Выход') + ' '}
           {protocol === 'tcp' && !p.desktop ? ' ' + t('· только TCP') : ''}
           <Target value={target} onChange={setTarget} />
+          {store && <SmartProxyHint key={store} p={p} store={store} />}
           {target === 'proxy' && !p.current && (
             <small>{t('Провайдера можно добавить после сохранения.')}</small>
           )}

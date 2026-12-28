@@ -29,6 +29,7 @@ import {
 import { hasNode } from './routing'
 import { CopyButton, Modal, Question, Switch } from './Forms'
 import { Flag, NetworkMap } from './Art'
+import { SmartProxyHint } from './SmartProxyHint'
 
 interface Controls {
   p: Pilot
@@ -328,6 +329,7 @@ function DesktopHero({ p }: HeroProps) {
                 {t('Сбой системного DNS · повтор через Cloudflare по HTTPS')}
               </small>
             )}
+            <SmartProxyHint p={p} />
           </div>
           <div className="link-status">
             <div>
@@ -432,6 +434,7 @@ export function Hero({ p }: HeroProps) {
             {' ' + t('занят. Выбран следующий свободный.')}
           </small>
         )}
+        <SmartProxyHint p={p} />
         {p.canRun && (
           <div className="power-controls">
             <button

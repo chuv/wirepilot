@@ -19,6 +19,8 @@ mod ports;
 mod rule_sources;
 #[cfg(any(windows, target_os = "macos"))]
 mod session;
+#[cfg(any(windows, target_os = "macos"))]
+mod smartproxy;
 mod startup;
 mod system;
 #[cfg(any(windows, target_os = "macos"))]
@@ -507,6 +509,8 @@ fn main() {
             environment,
             locale::set_language,
             locale::notify_route_change,
+            #[cfg(any(windows, target_os = "macos"))]
+            smartproxy::open_smartproxy,
             #[cfg(any(windows, target_os = "macos"))]
             updates::check_update,
             #[cfg(any(windows, target_os = "macos"))]

@@ -155,6 +155,9 @@
   margin: 0 0 15px;
   display: block;
 }
+.live-hero {
+  container-type: inline-size;
+}
 .live-hero .hero-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 248px;
@@ -163,9 +166,12 @@
   padding: 21px 24px;
 }
 .live-hero .map {
-  right: 12%;
+  right: 5%;
   width: 60%;
   mask-image: linear-gradient(90deg, transparent, #000 32%, #000 65%, transparent);
+}
+.live-hero .smartproxy-hint {
+  max-width: 50cqw;
 }
 .live-hero .address {
   gap: 8px;

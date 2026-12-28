@@ -112,6 +112,7 @@ button:not(:disabled):active {
   filter: brightness(0.91);
 }
 button:focus-visible,
+a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 .target:focus-within,
@@ -359,6 +360,39 @@ footer {
 .hero-content {
   padding: 26px 28px;
   position: relative;
+}
+.smartproxy-hint {
+  display: block;
+  color: var(--quiet);
+  font-weight: 400;
+  line-height: 1.5;
+}
+.hero .smartproxy-hint {
+  margin-top: 9px;
+  color: #b1c3c4;
+  width: fit-content;
+  text-wrap: balance;
+}
+.smartproxy-hint :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-weight: 560;
+  text-decoration: none;
+}
+.smartproxy-hint :is(a, button):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.smartproxy-hint .proxy-address {
+  color: var(--text);
+  user-select: all;
+  white-space: nowrap;
+}
+.smartproxy-hint [role='alert'] {
+  display: block;
+  color: var(--danger);
 }
 .hero-top {
   font-size: 13px;

@@ -115,6 +115,7 @@ async function desktopWindow(t, options = {}) {
     window.isTauri = true
     window.calls = []
     window.languages = []
+    window.smartProxyPages = []
     window.changes = []
     window.trials = []
     if (settings.controlledChecks) {
@@ -390,6 +391,11 @@ async function desktopWindow(t, options = {}) {
         }
         if (op === 'set_language') {
           window.languages.push(args.language)
+          return
+        }
+        if (op === 'open_smartproxy') {
+          window.smartProxyPages.push(args)
+          if (window.pending.open_smartproxy) throw 'smartproxy_open_failed'
           return
         }
         if (op === 'notify_route_change') {
@@ -994,6 +1000,73 @@ test('macOS manual Proxifier import keeps TCP and disables fallbacks if a select
   assert.deepEqual(await calls(), [])
 })
 
+test('SmartProxy links open on request without submitting the rule or changing the route', async (t) => {
+  const { page, button, dialog, state, calls, activate } = await desktopWindow(t, { plan: { port: 18080 } })
+  await activate()
+  const before = await state()
+  const commands = await calls()
+  const pages = () => page.evaluate(() => window.smartProxyPages)
+  const link = { name: 'SmartProxy', exact: true }
+  assert.deepEqual(await pages(), [])
+  await page.locator('.hero').getByRole('link', link).click()
+  assert.deepEqual(await pages(), [{ page: 'home' }])
+  await button('Добавить приложение').click()
+  await button('Имя EXE').click()
+  const name = dialog.getByLabel('Имя EXE', { exact: true })
+  const store = dialog.getByRole('link', link)
+  await name.fill('msedgewebview2.exe')
+  assert.equal(await store.count(), 0)
+  await name.fill('msedge.exe')
+  await dialog.getByText('127.0.0.1:18080', { exact: true }).waitFor()
+  await store.press('Enter')
+  assert.deepEqual(await pages(), [{ page: 'home' }, { page: 'edge' }])
+  await page.evaluate(() => (window.pending.open_smartproxy = true))
+  await name.fill('firefox.exe')
+  await store.click()
+  await dialog.getByRole('alert').filter({ hasText: 'SmartProxy' }).waitFor()
+  assert.deepEqual((await pages()).at(-1), { page: 'firefox' })
+  await name.fill('client.exe')
+  assert.equal(await store.count(), 0)
+  await button('Отмена').click()
+  assert.deepEqual(await state(), before)
+  assert.deepEqual(await calls(), commands)
+})
+
+test('macOS SmartProxy hint follows the selected app and handles a disabled local port', async (t) => {
+  const { page, button, dialog } = await desktopWindow(t, {
+    mac: { interception: true },
+    plan: { proxyEnabled: false, port: 18080 },
+  })
+  await button('Приложения').click()
+  await button('Добавить приложение').click()
+  await button('Ввести путь').click()
+  const path = dialog.getByLabel('Полный путь')
+  await path.fill('/Applications/Google Chrome.app')
+  const hint = dialog.locator('.smartproxy-hint')
+  assert.match(await hint.innerText(), /настрой локальный прокси/)
+  assert.doesNotMatch(await hint.innerText(), /18080/)
+  await hint.getByRole('link').click()
+  assert.deepEqual(await page.evaluate(() => window.smartProxyPages), [{ page: 'chrome' }])
+  await path.fill('/Applications/Safari.app')
+  assert.equal(await hint.count(), 0)
+})
+
+test('the English preview links to SmartProxy from Overview and the selected browser process', async (t) => {
+  const { page, button, dialog } = await open(t, false, false, 'en-US')
+  const home = page.locator('.hero').getByRole('link', { name: 'SmartProxy' })
+  assert.equal(await home.getAttribute('href'), 'https://github.com/salarcode/SmartProxy#download-from-store')
+  await button('Add application').click()
+  await dialog.locator('.picker button').filter({ hasText: 'chrome.exe' }).click()
+  const hint = dialog.locator('.smartproxy-hint')
+  assert.match(await hint.innerText(), /browser interception off.*SOCKS5.*127\.0\.0\.1:2316/)
+  const link = hint.getByRole('link')
+  assert.equal(await link.getAttribute('target'), '_blank')
+  assert.equal(
+    await link.getAttribute('href'),
+    'https://chromewebstore.google.com/detail/smartproxy/jogcnplbkgkfdakgdenhlpcfhjioidoj',
+  )
+})
+
 test('macOS application rules use exact app or Unix paths and never send Windows selectors', async (t) => {
   const { page, button, dialog, state, calls, activate, toggle } = await desktopWindow(t, {
     mac: { interception: true },
@@ -1418,6 +1491,13 @@ test('live port changes keep old bind on errors, honor a saved busy port and sta
     .getByText(/Порт занят/)
     .waitFor()
   assert.equal((await state()).port, 18081)
+  await button('Добавить приложение').click()
+  await button('Имя EXE').click()
+  await dialog.getByLabel('Имя EXE', { exact: true }).fill('chrome.exe')
+  const hint = dialog.locator('.smartproxy-hint')
+  assert.match(await hint.innerText(), /настрой локальный прокси/)
+  assert.doesNotMatch(await hint.innerText(), /18081/)
+  await button('Отмена').click()
   assert.deepEqual(
     (await calls()).map((x) => x.op),
     ['start', 'probe', 'publish', 'apply'],

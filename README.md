@@ -32,6 +32,7 @@ The interface starts in Russian on Russian-language systems and English everywhe
 
 - **Proxy providers.** VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard, AmneziaWG and compatible AmneziaVPN client exports. WireGuard-based providers run inside WirePilot without installing a system VPN. [Formats and limitations](docs/import.md)
 - **Apps with their own proxy settings.** Enter the address shown on Overview. HTTP CONNECT and SOCKS5 share a local port on `127.0.0.1`, starting at 2316. Per-app rules are optional for these clients.
+- **Selected websites.** We recommend the [SmartProxy browser extension](https://github.com/salarcode/SmartProxy#download-from-store). In SmartProxy, choose SOCKS5, enter `127.0.0.1` and the active port from **Overview**, then add rules for the sites you want. Leave browser interception off so WirePilot doesn't also proxy sites that SmartProxy sends directly.
 - **Work VPN.** Control Cisco Secure Client or connect separately with OpenConnect and a client certificate from the Windows certificate store or macOS Keychain. A work VPN can change system routes and DNS.
 
 ### How automatic switching works

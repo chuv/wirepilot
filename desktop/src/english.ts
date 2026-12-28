@@ -1,5 +1,13 @@
 // Source messages are also the fallback for the Russian interface.
 export const english = {
+  'Рекомендуем расширение': 'We recommend the',
+  'для правил по сайтам в браузере.': 'browser extension for per-site proxy rules.',
+  'Для отдельных сайтов используй расширение': 'For specific sites, use the browser extension',
+  'без перехвата браузера.': 'and leave browser interception off.',
+  'В расширении выбери SOCKS5 и укажи адрес': 'In the extension, select SOCKS5 and enter',
+  'Сначала настрой локальный прокси на вкладке «Обзор».': 'First set up the local proxy on Overview.',
+  'Открыть страницу SmartProxy в браузере': 'Open the SmartProxy page in your browser',
+  'Не удалось открыть страницу SmartProxy.': 'Could not open the SmartProxy page.',
   Трафик: 'Traffic',
   'Включая текущую минуту': 'Including the current minute',
   'Включая текущий час': 'Including the current hour',

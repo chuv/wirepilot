@@ -353,6 +353,11 @@ dialog:has(.servers) {
     display: none;
   }
 }
+@media (min-width: 616px) {
+  .hero:has(.power-controls) .smartproxy-hint {
+    max-width: calc(100% - 155px);
+  }
+}
 @media (max-width: 615px) {
   .power-controls {
     display: flex;
