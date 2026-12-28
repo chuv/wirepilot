@@ -290,6 +290,20 @@ export async function startListener(
   throw Error('ports_unavailable')
 }
 
+export function initialChoices(provider: Provider) {
+  const { initialAlternatives } = provider
+  if (!initialAlternatives || provider.paused || provider.selected !== 0 || provider.kind !== 'subscription')
+    return [provider]
+  return [
+    provider,
+    ...initialAlternatives.slice(0, 2).map((country, i) => ({
+      ...provider,
+      selected: i + 1,
+      country,
+    })),
+  ]
+}
+
 // Check the actual route, not just the presence of a TCP listener. Keep
 // local diagnostic or control-plane errors out of the provider failover path.
 export async function checkRoute(
@@ -302,7 +316,7 @@ export async function checkRoute(
   let live = active
   let failure: string | undefined
   let probeFailure: string | undefined
-  for (const candidate of list) {
+  for (const [index, candidate] of list.entries()) {
     const args = { port: active.port, ...endpoint(candidate) }
     let replaced: Reply | undefined
     if (!sameEndpoint(live, candidate)) {
@@ -318,8 +332,14 @@ export async function checkRoute(
         // provider. Automatic failover can advance to the next reserve.
         const code = e instanceof Error ? e.message : String(e)
         if (
-          manualChange ||
-          !['candidate_dns', 'candidate_timeout', 'candidate_rejected', 'candidate_failed'].includes(code)
+          (manualChange && list[index + 1]?.id !== candidate.id) ||
+          ![
+            'candidate_dns',
+            'candidate_timeout',
+            'candidate_rejected',
+            'candidate_failed',
+            'config_rejected',
+          ].includes(code)
         )
           throw e
         failure = code
@@ -340,7 +360,10 @@ export async function checkRoute(
       return { live, ms }
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
-      if (!['probe_dns', 'probe_rejected', 'probe_failed', 'probe_timeout'].includes(error)) throw e
+      if (
+        !['probe_dns', 'probe_rejected', 'probe_failed', 'probe_timeout', 'config_rejected'].includes(error)
+      )
+        throw e
       failure = error
       probeFailure = error
     }

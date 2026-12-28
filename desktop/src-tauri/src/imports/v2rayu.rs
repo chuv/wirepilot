@@ -87,12 +87,15 @@ fn list<'a>(
 fn cached_node(item: &Record) -> Option<(serde_json::Value, String)> {
     // The local editor can change Json without changing Url. Only project
     // one compatible outbound. Never carry the client's DNS or route settings.
-    if item.json.trim_start().starts_with('{')
-        && let Ok(mut parsed) = formats::document(&item.json)
-        && parsed.nodes.len() == 1
-        && parsed.metadata.skipped.is_none()
-    {
-        return Some((parsed.nodes.pop()?, parsed.tags.pop()?));
+    if formats::trim(&item.json).starts_with(['{', '[', '/', '#']) {
+        match formats::document(&item.json) {
+            // A stale share URI may describe only one hop of the edited route.
+            Err(formats::CHAIN) => return None,
+            Ok(mut parsed) if parsed.nodes.len() == 1 && parsed.metadata.skipped.is_none() => {
+                return Some((parsed.nodes.pop()?, parsed.tags.pop()?));
+            }
+            _ => {}
+        }
     }
     share::node(&item.url).ok()
 }
@@ -269,6 +272,16 @@ mod tests {
         assert!(cached.link.is_none());
         assert_eq!(cached.kind, "config");
         assert_eq!(cached.nodes.len(), 1);
+    }
+
+    #[test]
+    fn a_chained_local_edit_never_falls_back_to_the_original_share_link() {
+        let json = r#"{"outbounds":[{"protocol":"trojan","proxySettings":{"tag":"first"}}]}"#;
+        let prefs = plist_dict! {
+            "v2rayServerList": ["config.a"],
+            "config.a": archive("config.a", "Manual", NODE, json, "")
+        };
+        assert!(scan(&prefs).unwrap().is_empty());
     }
 
     #[test]

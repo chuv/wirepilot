@@ -1,6 +1,9 @@
 //! Single offline path for subscriptions, pasted text, the editor and Hiddify.
 //! URLs found inside documents never trigger nested downloads.
-use super::{INVALID, MAX_DOCUMENT, Metadata, Payload, Result, UNSUPPORTED, clash, labels, share};
+use super::{
+    INVALID, MAX_DOCUMENT, Metadata, Payload, Result, SkipReasons, UNSUPPORTED, clash, labels,
+    share,
+};
 use base64::{Engine, engine::general_purpose};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -517,10 +520,90 @@ pub(super) fn export(payload: &Payload) -> Result<String> {
     serde_json::to_string_pretty(&json!({"outbounds":rows})).map_err(|_| INVALID)
 }
 
+pub(super) const CHAIN: &str = "unsupported_chain";
+pub(super) const REALITY_OPTIONS: &str = "unsupported_reality_options";
+pub(super) const PORT_RANGE: &str = "unsupported_port_range";
+
+// Check the source before projecting any rows, including hidden and
+// unsupported ones. Dropping an exit while accepting its dialer would change
+// the egress on both first import and refresh. Never execute provider routes.
+pub(super) fn check_routes(item: &Value) -> Result<()> {
+    let active = |v: &Value| !v.is_null() && v != "";
+    let chained = |row: &Value| {
+        active(&row["proxySettings"])
+            || active(&row["streamSettings"]["sockopt"]["dialerProxy"])
+            || active(&row["detour"])
+            || active(&row["dialer-proxy"])
+            || row["type"] == "relay"
+    };
+    let routing = &item["routing"];
+    if chained(item)
+        || routing["balancers"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        || routing["rules"]
+            .as_array()
+            .is_some_and(|rules| rules.iter().any(|rule| active(&rule["balancerTag"])))
+    {
+        return Err(CHAIN);
+    }
+    for rows in [
+        item.as_array(),
+        item["outbounds"].as_array(),
+        item["endpoints"].as_array(),
+        item["proxies"].as_array(),
+        item["proxy-groups"].as_array(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if rows.iter().any(chained) {
+            return Err(CHAIN);
+        }
+    }
+    // Hiddify caches include optional groups alongside individual nodes.
+    // A group assigned to a route, however, cannot be replaced by one member.
+    let balances: HashSet<_> = item["outbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["type"] == "balancer")
+        .filter_map(|row| row["tag"].as_str())
+        .collect();
+    if !balances.is_empty() {
+        let assigned = |v: &Value| v.as_str().is_some_and(|tag| balances.contains(tag));
+        let route = &item["route"];
+        if assigned(&route["final"])
+            || route["rules"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|rule| assigned(&rule["outbound"])))
+        {
+            return Err(CHAIN);
+        }
+    }
+    Ok(())
+}
+
+fn provider_notice(text: &str) -> bool {
+    // Some panels use an unusable, nil account to display an error. Never
+    // expose the fragment or rely on its text to authorize device binding.
+    text.split_once("://").is_some_and(|(scheme, tail)| {
+        scheme.eq_ignore_ascii_case("vless")
+            && tail.starts_with("00000000-0000-0000-0000-000000000000@")
+            && tail.contains('#')
+    })
+}
+
+impl SkipReasons {
+    pub(super) fn total(&self) -> usize {
+        self.duplicates + self.notices + self.unsupported + self.invalid
+    }
+}
+
 struct Reader {
     payload: Payload,
-    count: usize,
-    skipped: usize,
+    skipped: SkipReasons,
+    hint: Option<&'static str>,
     links: HashSet<Value>,
     // Also limit cumulative expansion when a subscription contains compressed keys.
     wrapped: usize,
@@ -538,18 +621,28 @@ impl Reader {
         }
         Self {
             payload,
-            count: 0,
-            skipped: 0,
+            skipped: SkipReasons::default(),
+            hint: None,
             links: HashSet::new(),
             wrapped: 0,
         }
     }
 
     fn finish(mut self, raw: &str, retain: bool) -> Result<Payload> {
+        let total = self.skipped.total();
         if self.payload.nodes.is_empty() {
-            return Err(UNSUPPORTED);
+            if total > 0 && self.skipped.notices == total {
+                return Err("provider_notice");
+            }
+            if total > 0 && self.skipped.invalid == total {
+                return Err(INVALID);
+            }
+            return Err(self.hint.unwrap_or(UNSUPPORTED));
         }
-        self.payload.metadata.skipped = (self.skipped > 0).then_some(self.skipped);
+        if total > 0 {
+            self.payload.metadata.skipped = Some(total);
+            self.payload.metadata.skip_reasons = Some(self.skipped);
+        }
         // A management envelope may also contain credentials unrelated to the
         // selected clients. Retain only projected client records in that case.
         if retain
@@ -564,52 +657,80 @@ impl Reader {
     // Labels and aliases are retained in the encrypted original. Compare the
     // full projected node, as even identical host:port pairs may use different
     // credentials, transports or TLS. Structured caches keep their own order.
+    fn unique(&mut self, row: (Value, String)) -> Result<()> {
+        if self.links.insert(row.0.clone()) {
+            self.push(Some(row))
+        } else {
+            self.skipped.duplicates += 1;
+            self.limit()
+        }
+    }
+
     fn link(&mut self, text: &str) -> Result<()> {
+        if provider_notice(text) {
+            self.skipped.notices += 1;
+            return self.limit();
+        }
         if let Some((scheme, _)) = text.split_once("://")
             && matches!(
                 scheme.to_ascii_lowercase().as_str(),
-                "vpn" | "amneziawg" | "wg" | "wireguard"
+                "vpn" | "amneziawg" | "awg" | "wg" | "wireguard"
             )
         {
             self.wrapped += 1;
             if self.wrapped > 64 {
                 return Err(INVALID);
             }
-            if let Some(Ok(group)) = super::wireguard::document(text) {
-                self.skipped += group.metadata.skipped.unwrap_or_default();
-                for (i, node) in group.nodes.into_iter().enumerate() {
-                    let tag = group.tags.get(i).cloned().unwrap_or_default();
-                    let unique = self.links.insert(node.clone());
-                    self.push(unique.then_some((node, tag)))?;
+            match super::wireguard::document(text) {
+                Some(Ok(group)) => {
+                    self.skipped.unsupported += group.metadata.skipped.unwrap_or_default();
+                    for (i, node) in group.nodes.into_iter().enumerate() {
+                        let tag = group.tags.get(i).cloned().unwrap_or_default();
+                        self.unique((node, tag))?;
+                    }
                 }
-                return Ok(());
+                Some(Err(CHAIN)) => return Err(CHAIN),
+                Some(Err("wireguard_invalid")) => self.skipped.invalid += 1,
+                _ => self.skipped.unsupported += 1,
             }
-            return self.push(None);
+            return self.limit();
         }
-        let row = share::node(text)
-            .ok()
-            .filter(|(node, _)| self.links.insert(node.clone()));
-        self.push(row)
+        match share::node(text) {
+            Ok(row) => self.unique(row),
+            Err(reason @ (REALITY_OPTIONS | PORT_RANGE)) => {
+                self.hint.get_or_insert(reason);
+                self.push(None)
+            }
+            Err(INVALID) => {
+                self.skipped.invalid += 1;
+                self.limit()
+            }
+            Err(_) => self.push(None),
+        }
+    }
+
+    fn limit(&self) -> Result<()> {
+        if self.payload.nodes.len() + self.skipped.total() > MAX_NODES {
+            return Err(INVALID);
+        }
+        Ok(())
     }
 
     fn push(&mut self, row: Option<(Value, String)>) -> Result<()> {
-        self.count += 1;
-        if self.count > MAX_NODES {
-            return Err(INVALID);
-        }
         if let Some((node, tag)) = row {
             self.payload.nodes.push(node);
             self.payload.tags.push(tag);
         } else {
-            self.skipped += 1;
+            self.skipped.unsupported += 1;
         }
-        Ok(())
+        self.limit()
     }
 
     fn json(&mut self, item: &Value, depth: usize) -> Result<()> {
         if depth > 4 {
             return Err(INVALID);
         }
+        check_routes(item)?;
         if item["tag"].as_str().is_some_and(|s| s.contains("§hide§"))
             || matches!(
                 item["type"].as_str(),
@@ -622,7 +743,20 @@ impl Reader {
             if matches!(protocol, "freedom" | "blackhole" | "dns") {
                 return Ok(());
             }
-            return self.push(super::xray::project(item));
+            let row = super::xray::project(item);
+            if row.is_none() && item["streamSettings"]["security"] == "reality" {
+                let options = &item["streamSettings"]["realitySettings"];
+                if options["spiderX"]
+                    .as_str()
+                    .is_some_and(|s| !matches!(s, "" | "/"))
+                    || options["mldsa65Verify"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                {
+                    self.hint.get_or_insert(REALITY_OPTIONS);
+                }
+            }
+            return self.push(row);
         }
         // A typed outbound with its own member list is a group, not a
         // subscription. Never reinterpret its tags as loose share links.
@@ -661,7 +795,8 @@ impl Reader {
             if item["proxies"].as_array().is_none_or(Vec::is_empty) {
                 return Err("external_providers");
             }
-            self.skipped += providers.len();
+            self.skipped.unsupported += providers.len();
+            self.limit()?;
         }
         if let Some(proxies) = item["proxies"].as_array() {
             for row in proxies {
@@ -725,9 +860,7 @@ pub(super) fn plain_document(raw: &str) -> Result<Payload> {
     let text = trim(&decoded);
     let mut reader = Reader::new(text);
     for line in link_lines(text) {
-        let (node, tag) = share::plain_node(line)?;
-        let unique = reader.links.insert(node.clone());
-        reader.push(unique.then_some((node, tag)))?;
+        reader.unique(share::plain_node(line)?)?;
     }
     reader.finish(raw, true)
 }
@@ -753,17 +886,6 @@ pub(super) fn document(raw: &str) -> Result<Payload> {
         line.starts_with("proxies:") || line.starts_with("proxy-providers:")
     }) {
         reader.json(&clash::parse(text)?, 0)?;
-    } else if !text.contains(['\r', '\n']) {
-        if let Some((scheme, tail)) = text.split_once("://")
-            && scheme.eq_ignore_ascii_case("vless")
-            && tail.starts_with("00000000-0000-0000-0000-000000000000@")
-            && text.contains('#')
-        {
-            // Some panels use an unusable, nil account to display an error.
-            // Keep the existing subscription, never quote the provider text.
-            return Err("provider_notice");
-        }
-        reader.push(Some(share::node(text)?))?;
     } else {
         for line in link_lines(text) {
             reader.link(line)?;
@@ -778,6 +900,136 @@ mod tests {
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
     const PLAIN: &str = "vless://00000000-0000-4000-8000-000000000001@192.0.2.15:8080?type=tcp&encryption=none&security=none";
+    const LINK: &str = "trojan://synthetic@node.example.test:443";
+
+    #[test]
+    fn unsupported_server_options_use_fixed_hints_without_echoing_values() {
+        for (link, code) in [
+            (
+                "trojan://synthetic@node.example.test?security=reality&spx=%2Fprivate",
+                REALITY_OPTIONS,
+            ),
+            (
+                "hy2://synthetic@node.example.test?mport=4000-4020",
+                PORT_RANGE,
+            ),
+        ] {
+            assert_eq!(
+                document(&STANDARD.encode(format!("{link}\n{link}"))).err(),
+                Some(code)
+            );
+            let mixed = document(&format!("{link}\n{LINK}")).unwrap();
+            assert_eq!(mixed.nodes.len(), 1);
+            assert_eq!(mixed.metadata.skip_reasons.unwrap().unsupported, 1);
+        }
+    }
+
+    #[test]
+    fn link_diagnostics_are_redacted_and_preserve_the_old_vault_schema() {
+        let notice = PLAIN.replace("4000-8000-000000000001", "0000-0000-000000000000");
+        let messages = format!("{notice}#message\n{notice}#second\n{notice}#third");
+        for raw in [messages.clone(), STANDARD.encode(&messages)] {
+            assert_eq!(document(&raw).err(), Some("provider_notice"));
+        }
+        let body = format!("{LINK}\n{LINK}#alias\n{messages}\n{LINK}?unknown=private\nbad");
+        let payload = document(&STANDARD.encode(body)).unwrap();
+        let expected = json!({"duplicates":1,"notices":3,"unsupported":1,"invalid":1});
+        let preview = serde_json::to_value(payload.describe("preview".into())).unwrap();
+        assert_eq!(
+            preview,
+            json!({
+                "id":"preview", "kind":"config", "servers":1, "skipped":6,
+                "skip_reasons": expected
+            })
+        );
+        let (source, cloned) =
+            super::super::installed::source("Test", "row", 1, false, payload).unwrap();
+        assert_eq!(
+            serde_json::to_value(source).unwrap()["skip_reasons"],
+            expected
+        );
+        assert_eq!(
+            serde_json::to_value(&cloned).unwrap()["metadata"],
+            json!({"skipped":6})
+        );
+        let clean = cloned.replaced(LINK).unwrap();
+        assert!(clean.metadata.skip_reasons.is_none() && clean.metadata.skipped.is_none());
+    }
+
+    #[test]
+    fn chains_and_balancers_never_import_or_replace_a_provider_with_one_hop() {
+        let old = Payload::parse("https://example.test/record")
+            .unwrap()
+            .replaced(LINK)
+            .unwrap();
+        let first = json!({"tag":"first","type":"trojan","server":"node.example.test",
+            "server_port":443,"password":"synthetic","tls":{"enabled":true}});
+        let xray = json!({"tag":"first","protocol":"shadowsocks","settings":{
+            "address":"node.example.test","port":443,"method":"aes-128-gcm","password":"synthetic"}});
+        for row in [&first, &xray] {
+            assert_eq!(document(&row.to_string()).unwrap().nodes.len(), 1);
+        }
+        let mut exit = first.clone();
+        exit["detour"] = json!("first");
+        exit["tag"] = json!("exit");
+        let mut chain = xray.clone();
+        chain["tag"] = json!("exit");
+        chain["proxySettings"] = json!({"tag":"first"});
+        let native = json!({"outbounds":[chain,xray]});
+        let amnezia = json!({"containers":[{"container":"amnezia-xray",
+            "xray":{"last_config":native.to_string()}}]});
+        for value in [
+            json!({"outbounds":[exit,first],"route":{"final":"exit"}}),
+            json!([first,{"tag":"§hide§","detour":"first"}]),
+            json!({"outbounds":[first],"endpoints":[{"type":"wireguard","detour":"first"}]}),
+            json!({"outbounds":[xray,{"streamSettings":{"sockopt":{"dialerProxy":"first"}}}]}),
+            json!({"outbounds":[xray],"routing":{"balancers":[{"tag":"auto","selector":["first"]}]}}),
+            json!({"outbounds":[xray],"routing":{"rules":[{"balancerTag":"auto"}]}}),
+            native,
+            amnezia,
+        ] {
+            let raw = value.to_string();
+            assert_eq!(Payload::input(&raw).err(), Some(CHAIN));
+            assert_eq!(old.replaced(&STANDARD.encode(&raw)).err(), Some(CHAIN));
+            let failed = old.fetched(std::path::Path::new("."), false, |_, _| {
+                Ok((raw, Metadata::default()))
+            });
+            assert_eq!(failed.err(), Some(CHAIN));
+            assert_eq!(old.nodes.len(), 1);
+        }
+    }
+
+    #[test]
+    fn optional_hiddify_groups_do_not_block_independent_nodes() {
+        let mut profile = json!({"outbounds":[
+            {"type":"balancer","tag":"auto","outbounds":["first"]},
+            {"tag":"first","type":"trojan","server":"node.example.test",
+             "server_port":443,"password":"synthetic","tls":{"enabled":true}}
+        ]});
+        for route in [json!({}), json!({"final":"first"})] {
+            profile["route"] = route;
+            assert_eq!(document(&profile.to_string()).unwrap().nodes.len(), 1);
+        }
+        for route in [
+            json!({"final":"auto"}),
+            json!({"rules":[{"outbound":"auto"}]}),
+        ] {
+            profile["route"] = route;
+            assert_eq!(document(&profile.to_string()).err(), Some(CHAIN));
+        }
+    }
+
+    #[test]
+    fn clash_proxy_chains_cannot_lose_an_entry_or_exit() {
+        let yaml = "proxies:\n  - {name: first, type: trojan, server: node.example.test, port: 443, password: synthetic}";
+        assert_eq!(document(yaml).unwrap().nodes.len(), 1);
+        for tail in [
+            "  - {name: exit, type: trojan, dialer-proxy: first}",
+            "proxy-groups:\n  - {name: hop, type: relay, proxies: [first, exit]}",
+        ] {
+            assert_eq!(document(&format!("{yaml}\n{tail}")).err(), Some(CHAIN));
+        }
+    }
 
     #[test]
     fn plain_vless_is_separate_from_default_imports() {
@@ -819,6 +1071,7 @@ mod tests {
             assert_eq!(payload.tags, ["A", "B"]);
             assert_eq!(payload.nodes.len(), 2);
             assert_eq!(payload.metadata.skipped, Some(1));
+            assert_eq!(payload.metadata.skip_reasons.unwrap().duplicates, 1);
             assert_eq!(payload.metadata.title.as_deref(), Some("Example VPN"));
         }
     }

@@ -12,6 +12,27 @@ export const english = {
   из: 'of',
   Лимит: 'Limit',
   'Пропущено серверов —': 'Servers skipped ·',
+  'Пропущено записей': 'Skipped entries',
+  'Эти параметры REALITY не поддерживаются (spiderX или дополнительная проверка ключа). Запроси совместимую конфигурацию у провайдера.':
+    'These REALITY options are unsupported (spiderX or extra key verification). Ask your provider for a compatible configuration.',
+  'Hysteria2 с переключением портов не поддерживается. Запроси у провайдера конфигурацию с одним портом.':
+    'Hysteria2 port hopping is unsupported. Ask your provider for a single-port configuration.',
+  Повторы: 'Duplicates',
+  'Сообщения провайдера': 'Provider notices',
+  'Не поддерживаются': 'Unsupported',
+  'Ошибки формата': 'Malformed',
+  'Прежний сервер или его параметры изменились. Сохранить новый выбор?':
+    'The previous server or its settings changed. Save this new selection?',
+  'Отправить ID и загрузить': 'Send ID and download',
+  'Выбран доступный сервер': 'Connected to server',
+  'При первом подключении к подписке WirePilot проверит до трёх серверов по порядку.':
+    'On the first connection to a subscription, WirePilot tries up to three servers in order.',
+  'В конфигурации есть цепочка прокси или балансировщик. Запроси отдельные серверы, чтобы сохранить нужный выход.':
+    'This configuration uses a proxy chain or load balancer. Ask for individual servers to keep the intended exit.',
+  'Слишком много запросов к подписке (HTTP 429). Подожди перед повторной загрузкой.':
+    'Too many subscription requests (HTTP 429). Wait before trying again.',
+  'Ошибка на стороне сервера подписки (HTTP 5xx). Попробуй позже.':
+    'The subscription server returned an error (HTTP 5xx). Try again later.',
   Обновлено: 'Updated',
   'Интервал у провайдера —': 'Provider refresh interval ·',
   ч: 'h',
@@ -20,9 +41,6 @@ export const english = {
   'Не удалось удалить временную зашифрованную копию.': 'Couldn’t remove the temporary encrypted copy.',
   'Изменения сохранены. Не удалось удалить старую зашифрованную копию.':
     'Changes saved. Couldn’t remove the old encrypted copy.',
-  'Прежний узел изменился. Выбран первый сервер в списке.':
-    'The previous server changed. WirePilot selected the first server in the list.',
-  'Конфигурация сохранена. Пропущено серверов —': 'Configuration saved. Servers skipped ·',
   'Локальная конфигурация сохранена': 'Local configuration saved',
   'Подписка обновлена': 'Subscription refreshed',
   'Конфигурация ·': 'Configuration ·',
@@ -616,9 +634,6 @@ export const english = {
     'Could not save the plan or remove the temporary encrypted copy.',
   'Провайдеры обновлены. Не удалось удалить старую зашифрованную копию.':
     'Providers updated. Could not delete the old encrypted copy.',
-  'Импорт завершён. Пропущено серверов —': 'Import complete. Servers skipped ·',
-  'Прежний сервер не найден. Проверь выбор сервера у обновлённых провайдеров.':
-    'Previous server not found. Check the server selected for each updated provider.',
   'Ссылка сохранена. Обнови подписку в конфигурации провайдера.':
     'Link saved. Refresh the subscription in the provider settings.',
   и: 'and',
@@ -944,14 +959,15 @@ export const english = {
   'Дождись завершения других проверок.': 'Wait for other checks to finish.',
   Ошибка: 'Error',
   'Не удалось проверить соединение с сервером.': 'Could not check the server connection.',
-  Пинг: 'Ping',
+  Отклонён: 'Rejected',
+  Конфиг: 'Config',
   'Не удалось прочитать список. Повтори импорт провайдера.':
     'Could not read the list. Import this provider again.',
   'Серверы ·': 'Servers ·',
-  'Провайдер на паузе. Выбор сервера сохранится. Подключение и пинг отключены.':
-    'Provider paused. You can save the selection, but connections and ping are disabled.',
-  'Пинг станет доступен после подтверждения провайдеров на обзоре.':
-    'Confirm your providers on Overview to enable ping.',
+  'Провайдер на паузе. Выбор сервера сохранится. Подключение и проверки отключены.':
+    'Provider paused. Server selection is available. Connections and checks are disabled.',
+  'Проверки станут доступны после подтверждения провайдеров на обзоре.':
+    'Confirm your providers on Overview to enable checks.',
   'Выбранный сервер': 'Selected server',
   'Поиск серверов': 'Search servers',
   'Страна, город, номер или протокол': 'Country, city, number or protocol',
@@ -963,7 +979,7 @@ export const english = {
   'Проверить все': 'Check all',
   'Проверить найденные': 'Check matches',
   'Серверы провайдера': 'Provider servers',
-  'Пинг · сервер': 'Ping · server',
+  'Проверить HTTPS · сервер': 'Check HTTPS · server',
   'Нажми для повтора.': 'Click to retry.',
   'Измерено через': 'Measured via',
   '. Нажми для повтора.': '. Click to retry.',
@@ -971,8 +987,8 @@ export const english = {
   'Проверка…': 'Checking…',
   'Читаю список серверов…': 'Reading server list…',
   'Нет подходящих серверов': 'No matching servers',
-  'TCP показывает время соединения с сервером, HTTPS — время запроса через него. Сравнивай результаты с одинаковой меткой.':
-    'TCP measures connection time to the server. HTTPS measures a request through it. Compare results with the same label.',
+  'Проверка отправит HTTPS-запрос через каждый выбранный сервер. Маршрут приложений не изменится.':
+    'The check sends an HTTPS request through each selected server. Apps keep using their current route.',
   'Список и подключения в демо вымышленные.': 'The demo uses fictional servers and simulated connections.',
   'WirePilot проверит новый сервер перед переключением. Если проверка не пройдёт, останется прежний сервер.':
     'WirePilot will test the new server before switching. If the check fails, it will keep the current server.',

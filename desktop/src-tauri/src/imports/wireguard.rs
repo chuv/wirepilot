@@ -298,6 +298,14 @@ fn standalone(text: &str) -> Result<Payload> {
     payload(vec![node], Some(title.into()), 0)
 }
 
+pub(super) fn encoded_client(encoded: &str) -> Result<Payload> {
+    let text = formats::decode(encoded).ok_or(INVALID)?;
+    if text.contains('\0') {
+        return Err(INVALID);
+    }
+    standalone(&text)
+}
+
 // Qt qCompress writes a big-endian size followed by exactly one zlib stream.
 // Check the declared and actual length, checksum, stream end and trailing bytes.
 fn unpack(bytes: &[u8]) -> Result<String> {
@@ -477,6 +485,7 @@ fn container(row: &Value, dns: [&str; 2]) -> Result<(Vec<Value>, usize)> {
     };
     let mut nodes = Vec::new();
     let mut skipped = 0;
+    formats::check_routes(&native)?;
     let outbounds = native["outbounds"].as_array().ok_or(EXPORT)?;
     if outbounds.len() > 2048 {
         return Err(EXPORT);
@@ -527,6 +536,7 @@ fn amnezia(root: Value) -> Result<Payload> {
                 nodes.append(&mut found);
                 skipped += missing;
             }
+            Err(formats::CHAIN) => return Err(formats::CHAIN),
             Err(reason) => {
                 if reason != EXPORT {
                     error = reason;
@@ -597,15 +607,11 @@ pub(super) fn document(text: &str) -> Option<Result<Payload>> {
     if scheme.eq_ignore_ascii_case("vpn") {
         return Some(vpn(encoded));
     }
-    if ["amneziawg", "wireguard", "wg"]
+    if ["amneziawg", "awg", "wireguard", "wg"]
         .iter()
         .any(|s| scheme.eq_ignore_ascii_case(s))
     {
-        return Some(
-            formats::decode(encoded)
-                .ok_or(INVALID)
-                .and_then(|s| standalone(&s)),
-        );
+        return Some(encoded_client(encoded));
     }
     None
 }
@@ -690,6 +696,11 @@ mod tests {
             let text = format!("amneziawg://{encoded}#ignored");
             let parsed = Payload::input(&text).unwrap();
             assert!(parsed.nodes[0]["amnezia"].is_object());
+            for prefix in ["awg://", "incy://import/"] {
+                let alias = Payload::input(&format!("{prefix}{encoded}")).unwrap();
+                assert_eq!(alias.nodes, parsed.nodes);
+                assert_eq!(alias.raw, parsed.raw);
+            }
             assert_eq!(
                 Payload::input(parsed.raw.as_deref().unwrap())
                     .unwrap()

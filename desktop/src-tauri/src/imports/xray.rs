@@ -43,7 +43,12 @@ fn settings(mut fields: Fields, kind: &str, out: &mut Value) -> Option<()> {
     match kind {
         "vless" => {
             out["uuid"] = entry.remove("id")?;
-            if entry.remove("encryption").is_some_and(|s| s != "none") {
+            // Marzban also emits the neutral VMess account defaults on VLESS.
+            // Transport security is validated separately by stream().
+            if entry.remove("encryption").is_some_and(|s| s != "none")
+                || entry.remove("security").is_some_and(|s| s != "auto")
+                || entry.remove("alterId").is_some_and(|n| n != 0)
+            {
                 return None;
             }
             if let Some(flow) = entry.remove("flow") {
@@ -96,6 +101,9 @@ fn tls(mut fields: Fields, reality: bool) -> Option<Value> {
     }
     if reality {
         if fields.remove("show").is_some_and(|v| v != false)
+            || fields
+                .remove("mldsa65Verify")
+                .is_some_and(|v| !v.is_null() && v != "")
             || fields
                 .remove("spiderX")
                 .is_some_and(|v| v != "" && v != "/")

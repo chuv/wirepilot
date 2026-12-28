@@ -60,14 +60,21 @@ pub(super) fn read(base: &Path) -> Result<Scan> {
             continue;
         };
         // Match a directory entry, never join an untrusted filename to base.
-        let mut payload = item["file"]
+        let cached = item["file"]
             .as_str()
             .and_then(|name| available.get(name))
-            .and_then(|path| cache(path, &mut budget).ok().flatten())
-            .unwrap_or_else(|| Payload {
+            .map(|path| cache(path, &mut budget));
+        let mut payload = match cached {
+            Some(Err(super::formats::CHAIN)) => {
+                scan.warnings.push(super::formats::CHAIN);
+                continue;
+            }
+            Some(Ok(Some(payload))) => payload,
+            _ => Payload {
                 kind: "config".into(),
                 ..Payload::default()
-            });
+            },
+        };
         if remote {
             let url = item["url"].as_str().unwrap_or_default().trim();
             if download::url(url).is_ok() {

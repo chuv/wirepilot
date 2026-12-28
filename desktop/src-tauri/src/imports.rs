@@ -45,6 +45,16 @@ mod xray;
 #[cfg(any(windows, target_os = "macos"))]
 pub use vault::remove;
 
+// Only counters cross the IPC boundary. A failed line can contain a complete
+// access key or a private server response, including in its display label.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+struct SkipReasons {
+    duplicates: usize,
+    notices: usize,
+    unsupported: usize,
+    invalid: usize,
+}
+
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Metadata {
@@ -64,6 +74,10 @@ struct Metadata {
     expire: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped: Option<usize>,
+    // Keep the encrypted record readable by versions that only know skipped.
+    // The UI stores this breakdown with the rest of the public counters.
+    #[serde(skip)]
+    skip_reasons: Option<SkipReasons>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interval_hours: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +100,8 @@ pub struct Stored {
     servers: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skip_reasons: Option<SkipReasons>,
     #[serde(flatten)]
     metadata: Metadata,
 }
@@ -275,7 +291,7 @@ pub fn save(dir: &Path, source: String) -> Result<Stored> {
     if payload.plain_vless() {
         return Err("plain_vless_review");
     }
-    if payload.device_challenge || payload.device_binding.is_some() {
+    if payload.device_challenge.is_some() || payload.device_binding.is_some() {
         return Err("subscription_hwid_required");
     }
     store_import(dir, payload, preview)
@@ -364,6 +380,12 @@ const MAX_DOCUMENT: usize = 2 * 1024 * 1024;
 use crate::local::local_path;
 
 #[cfg(any(windows, target_os = "macos"))]
+enum DeviceChallenge {
+    NewImport,
+    Protected,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Default, Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
@@ -373,7 +395,7 @@ struct Payload {
     // A challenge is transient. A successful registration pins the ID's
     // fingerprint in the encrypted record, never in the UI or a provider file.
     #[serde(skip)]
-    device_challenge: bool,
+    device_challenge: Option<DeviceChallenge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device_binding: Option<[u8; 32]>,
     // Only validated, explicitly projected outbounds. Never a whole provider file.
@@ -424,7 +446,7 @@ fn single_vless(text: &str) -> bool {
 #[cfg(any(windows, target_os = "macos"))]
 impl Payload {
     fn device_required(&self) -> bool {
-        self.device_challenge && self.kind == "subscription" && self.nodes.is_empty()
+        self.device_challenge.is_some() && self.kind == "subscription" && self.nodes.is_empty()
     }
 
     fn plain_vless(&self) -> bool {
@@ -434,7 +456,7 @@ impl Payload {
     fn checked(self) -> Result<Self> {
         if !matches!(self.kind.as_str(), "vless" | "subscription" | "config")
             || (self.kind == "vless" && self.nodes.len() != 1)
-            || self.device_challenge
+            || self.device_challenge.is_some()
             || (self.device_binding.is_some()
                 && (self.kind != "subscription" || self.nodes.is_empty()))
             || (self.nodes.iter().any(|n| n["type"] == "vless_plain") && !self.plain_vless())
@@ -471,6 +493,7 @@ impl Payload {
             kind: self.kind.clone(),
             servers: (!self.nodes.is_empty()).then_some(self.nodes.len()),
             origin: self.origin.clone(),
+            skip_reasons: self.metadata.skip_reasons,
             metadata: self.metadata.clone(),
         }
     }
@@ -505,23 +528,46 @@ impl Payload {
     }
 
     fn resolve(
-        mut self,
+        self,
         dir: &Path,
         preview: bool,
         fetch: impl FnOnce(&str, Option<&str>) -> Result<(String, Metadata)>,
     ) -> Result<Self> {
         if self.nodes.is_empty() && self.kind == "subscription" {
-            return match self.fetched(dir, preview, fetch) {
-                Err("subscription_hwid_required") if preview && !self.device_challenge => {
-                    // This is a challenge, not a saved source. Only confirm_device()
-                    // can consume this preview and send the identifier.
-                    self.device_challenge = true;
-                    Ok(self)
-                }
-                result => result,
-            };
+            return self.download_or_challenge(dir, preview, fetch);
         }
         Ok(self)
+    }
+
+    fn download_or_challenge(
+        self,
+        dir: &Path,
+        preview: bool,
+        fetch: impl FnOnce(&str, Option<&str>) -> Result<(String, Metadata)>,
+    ) -> Result<Self> {
+        match self.fetched(dir, preview, fetch) {
+            Err("subscription_hwid_required") if self.device_challenge.is_none() => {
+                // Pin the exact URL for the second request. Neither a refresh
+                // nor a clone may turn registration into a security downgrade.
+                let challenge = if preview {
+                    DeviceChallenge::NewImport
+                } else {
+                    DeviceChallenge::Protected
+                };
+                Ok(Self {
+                    kind: self.kind,
+                    link: self.link,
+                    origin: self.origin,
+                    device_challenge: Some(challenge),
+                    metadata: Metadata {
+                        title: self.metadata.title,
+                        ..Metadata::default()
+                    },
+                    ..Self::default()
+                })
+            }
+            result => result,
+        }
     }
 
     fn fetched(
@@ -552,7 +598,9 @@ impl Payload {
             }
             result => result?,
         };
-        let mut payload = self.with_document(&body, preview)?;
+        let allow_plain_review =
+            preview && !matches!(self.device_challenge, Some(DeviceChallenge::Protected));
+        let mut payload = self.with_document(&body, allow_plain_review)?;
         payload.device_binding = binding;
         payload.metadata.apply_headers(headers);
         payload.metadata.title = payload
@@ -631,7 +679,10 @@ pub fn edit_config(dir: &Path, id: &str, text: &str) -> Result<Stored> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn refresh(dir: &Path, id: &str) -> Result<Stored> {
     let old = vault::read(dir, id)?;
-    let payload = old.fetched(dir, false, download::fetch)?;
+    let payload = old.download_or_challenge(dir, false, download::fetch)?;
+    if payload.device_required() {
+        return input::preview(payload);
+    }
     vault::write(dir, &payload)
 }
 

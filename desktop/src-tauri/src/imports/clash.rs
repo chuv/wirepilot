@@ -68,7 +68,7 @@ pub(super) fn yaml(text: &str) -> Result<Value> {
 pub(super) fn parse(text: &str) -> Result<Value> {
     let mut root = yaml(text)?;
     let fields = root.as_object_mut().ok_or(INVALID)?;
-    fields.retain(|key, _| matches!(key.as_str(), "proxies" | "proxy-providers"));
+    fields.retain(|key, _| matches!(key.as_str(), "proxies" | "proxy-providers" | "proxy-groups"));
     Ok(root)
 }
 
@@ -88,7 +88,7 @@ fn number(v: Value) -> Option<u64> {
 
 // Clash's Hysteria2 permits SI rates as well as a raw Mbps count.
 // Retain the distinction between bits and bytes, and reject overflow.
-fn mbps(value: Value) -> Option<u64> {
+pub(super) fn mbps(value: Value) -> Option<u64> {
     let Some(text) = value.as_str() else {
         return value.as_u64();
     };

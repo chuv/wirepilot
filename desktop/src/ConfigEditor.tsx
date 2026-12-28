@@ -4,11 +4,12 @@ import { invoke } from '@tauri-apps/api/core'
 import { Eye, EyeOff, KeyRound, RefreshCw, Save } from 'lucide-react'
 import { Modal } from './Forms'
 import { serverList } from './Servers'
+import { useImportReview } from './ImportReview'
 import type { Provider, SourceKind } from './model'
 import { problem, type Pilot } from './usePilot'
 import './providerDetails.css'
 
-type Quota = Pick<Provider, 'upload' | 'download' | 'total' | 'expire' | 'skipped'>
+type Quota = Pick<Provider, 'upload' | 'download' | 'total' | 'expire' | 'skipped' | 'skip_reasons'>
 export interface Stored extends Quota {
   id: string
   kind: SourceKind
@@ -28,13 +29,38 @@ function counter(value?: number) {
 
 // Explicit projection. A source may acquire sensitive fields in future versions.
 export function quota(value: Quota): Quota {
+  const reasons = value.skip_reasons
   return {
     upload: counter(value.upload),
     download: counter(value.download),
     total: counter(value.total),
     expire: counter(value.expire),
     skipped: counter(value.skipped),
+    skip_reasons: reasons
+      ? {
+          duplicates: counter(reasons.duplicates) ?? 0,
+          notices: counter(reasons.notices) ?? 0,
+          unsupported: counter(reasons.unsupported) ?? 0,
+          invalid: counter(reasons.invalid) ?? 0,
+        }
+      : undefined,
   }
+}
+
+export function skippedInfo(value: Quota) {
+  const { skipped, skip_reasons: reasons } = quota(value)
+  if (!skipped) return ''
+  if (!reasons) return t('Пропущено серверов —') + ' ' + skipped
+  const details = [
+    [t('Повторы'), reasons.duplicates],
+    [t('Сообщения провайдера'), reasons.notices],
+    [t('Не поддерживаются'), reasons.unsupported],
+    [t('Ошибки формата'), reasons.invalid],
+  ] as const
+  return [
+    t('Пропущено записей') + ' ' + skipped,
+    ...details.filter(([, count]) => count).map(([name, count]) => name + ' ' + count),
+  ].join(' · ')
 }
 
 function bytes(value: number) {
@@ -78,7 +104,7 @@ export function SubscriptionInfo({ item }: { item: Provider }) {
         (total ? ' ' + t('из') + ' ' + bytes(total) : ''),
     )
   else if (total) parts.push(t('Лимит') + ' ' + bytes(total))
-  if (skipped) parts.push(t('Пропущено серверов —') + ' ' + skipped)
+  if (skipped) parts.push(skippedInfo({ skipped, skip_reasons: item.skip_reasons }))
   if (saved && saved.id === item.sourceId && item.kind === 'subscription') {
     const updated = counter(saved.refreshed_at)
     if (updated && updated <= 8_640_000_000_000)
@@ -105,6 +131,7 @@ export function SubscriptionInfo({ item }: { item: Provider }) {
 
 type Props = { p: Pilot; item: Provider; close: () => void }
 export function ConfigEditor({ p, item, close }: Props) {
+  const review = useImportReview()
   // Keep the content in the editor only, outside React state, storage and logs.
   const field = useRef<HTMLTextAreaElement>(null)
   const [visible, show] = useState(false)
@@ -170,8 +197,7 @@ export function ConfigEditor({ p, item, close }: Props) {
     ask(undefined)
     wait(action)
     let created: string | undefined
-    let reset = false
-    let skipped = 0
+    let skipped = ''
     try {
       if (action === 'save' && (!visible || !field.current?.value.trim())) throw Error('missing_nodes')
       if (action === 'save' && new TextEncoder().encode(field.current!.value).length > 2 * 1024 * 1024) {
@@ -179,10 +205,15 @@ export function ConfigEditor({ p, item, close }: Props) {
         wait(undefined)
         return
       }
-      const stored =
+      let stored =
         action === 'save'
           ? await invoke<Stored>('edit_config', { id, text: field.current!.value })
           : await invoke<Stored>('refresh_source', { id })
+      if (action === 'refresh' && stored.device_required) stored = await review.register(stored, item.title)
+      if (stored.id?.startsWith('preview:')) {
+        await invoke('discard_source', { id: stored.id }).catch(() => {})
+        throw Error('source_missing')
+      }
       if (!stored.id || p.config.providers.some((x) => x.sourceId === stored.id)) throw Error('vault_failed')
       created = stored.id
       const next: Provider = {
@@ -192,6 +223,7 @@ export function ConfigEditor({ p, item, close }: Props) {
         origin: stored.origin ?? item.origin,
         kind: stored.kind,
         servers: stored.servers,
+        initialAlternatives: undefined,
       }
       const list = await serverList(next, false)
       if (!list.length || list.length !== stored.servers) throw Error('missing_nodes')
@@ -203,10 +235,11 @@ export function ConfigEditor({ p, item, close }: Props) {
           })
         : null
       const node = list.find((x) => x.index === previous) ?? list[0]
-      reset = !!item.servers && previous !== node.index
+      if (item.servers && previous !== node.index && !(await review.ask(item.title, node)))
+        throw Error('import_cancelled')
       next.selected = node.index
       next.country = node.country ?? 'local'
-      skipped = next.skipped ?? 0
+      skipped = skippedInfo(next)
       if (!(await p.replaceProvider(next))) {
         // The new copy is active in memory but the old one is still needed
         // by the saved startup plan. Keep both encrypted sources.
@@ -218,7 +251,9 @@ export function ConfigEditor({ p, item, close }: Props) {
       fail(
         created && !(await remove(created))
           ? t('Не удалось удалить временную зашифрованную копию.')
-          : problem(e),
+          : e instanceof Error && e.message === 'import_cancelled'
+            ? ''
+            : problem(e),
       )
       wait(undefined)
       return
@@ -226,8 +261,7 @@ export function ConfigEditor({ p, item, close }: Props) {
     clear()
     const removed = await remove(id)
     if (!removed) p.notify(t('Изменения сохранены. Не удалось удалить старую зашифрованную копию.'), true)
-    else if (reset) p.notify(t('Прежний узел изменился. Выбран первый сервер в списке.'), true)
-    else if (skipped) p.notify(t('Конфигурация сохранена. Пропущено серверов —') + ' ' + skipped, true)
+    else if (skipped) p.notify(skipped, true)
     // Replacing a live provider already reports the connectivity check.
     else if (!active)
       p.notify(action === 'save' ? t('Локальная конфигурация сохранена') : t('Подписка обновлена'))
@@ -236,6 +270,7 @@ export function ConfigEditor({ p, item, close }: Props) {
   return (
     <Modal title={t('Конфигурация ·') + ' ' + item.title} close={dismiss}>
       <div className="config-editor">
+        {review.dialog}
         <SubscriptionInfo item={item} />
         {!visible && (
           <div className="config-privacy">

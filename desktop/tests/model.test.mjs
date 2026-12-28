@@ -26,7 +26,7 @@ import {
   matches,
   relatedApps,
 } from '../src/model.ts'
-import { startListener, checkRoute, binding } from '../src/routing.ts'
+import { startListener, checkRoute, binding, initialChoices } from '../src/routing.ts'
 import { mergeHistory } from '../src/history.ts'
 import { newerRelease } from '../src/updatePolicy.ts'
 
@@ -474,6 +474,51 @@ test('automatic failover checks only ordered reserves on the same port and never
     ),
     /bridge_rebind_failed/,
   )
+})
+
+test('only new subscriptions try up to three nodes before a reserve and never bypass a local failure', async () => {
+  const [first, second] = sampleProviders()
+  const fresh = { ...first, kind: 'subscription', servers: 5, selected: 0, initialAlternatives: ['de', 'fi'] }
+  const trace = []
+  const send = async ({ op, provider, selected, port }) => {
+    trace.push([op, provider, selected])
+    if (provider === first.id) throw Error(selected === 1 ? 'candidate_timeout' : 'config_rejected')
+    return { ...status(second, port), latency_ms: 13 }
+  }
+  const queue = [fresh, second].flatMap(initialChoices)
+  assert.deepEqual(await checkRoute(send, queue, expected(fresh)), {
+    live: expected(second),
+    ms: 13,
+  })
+  assert.deepEqual(trace, [
+    ['probe', first.id, 0],
+    ['replace', first.id, 1],
+    ['replace', first.id, 2],
+    ['replace', second.id, second.selected],
+  ])
+  trace.length = 0
+  await assert.rejects(checkRoute(send, queue, expected(second), undefined, true), /config_rejected/)
+  assert.deepEqual(
+    trace.map(([, id, index]) => [id, index]),
+    [
+      [first.id, 0],
+      [first.id, 1],
+      [first.id, 2],
+    ],
+  )
+  let count = 0
+  await assert.rejects(
+    checkRoute(
+      async () => {
+        count++
+        throw Error('probe_busy')
+      },
+      queue,
+      expected(fresh),
+    ),
+    /probe_busy/,
+  )
+  assert.equal(count, 1)
 })
 
 test('an unverified replacement stays bound until a confirmed reserve takes over', async () => {

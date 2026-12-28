@@ -352,7 +352,7 @@ async function desktopWindow(t, options = {}) {
           return { id: ids[2], kind: 'vless', servers: 2 }
         if (op === 'ping_node') {
           window.pings.push(args)
-          return { method: args.secureDns || args.index === 3 ? 'https' : 'tcp', ms: 8 }
+          return { method: 'https', ms: 8 }
         }
         if (op === 'profile_nodes') {
           window.catalogReads++
@@ -1653,6 +1653,58 @@ test('import shows distinct pending states and waits for a complete catalog befo
   await activate()
 })
 
+test('a fresh subscription tries a second server before publishing and pins only the verified choice', async (t) => {
+  const { page, button, activate, calls, state } = await desktopWindow(t, {
+    fresh: true,
+    confirmed: true,
+    hold: true,
+  })
+  await page.evaluate(() => window.probes.push('probe_timeout'))
+  await button('Добавить провайдера').click()
+  await button('Найти на компьютере').click()
+  await button('Импортировать · 1').click()
+  await activate()
+  const plan = await state()
+  assert.deepEqual(plan.route, [1])
+  assert.equal(plan.providers[0].selected, 1)
+  assert.equal(plan.providers[0].country, 'de')
+  assert.equal(plan.providers[0].initialAlternatives, undefined)
+  assert.deepEqual(
+    (await calls()).map((c) => [c.op, c.selected]),
+    [
+      ['start', 0],
+      ['probe', 0],
+      ['replace', 1],
+      ['publish', undefined],
+    ],
+  )
+  await page.reload()
+  await activate()
+  assert.deepEqual(
+    (await calls()).filter((c) => c.provider).map((c) => c.selected),
+    [1, 1],
+  )
+  assert.deepEqual(await state(), plan)
+})
+
+test('no more than three new subscription nodes are tried and old selections stay pinned', async (t) => {
+  const { page, calls, state, activate } = await desktopWindow(t, {
+    mixed: true,
+    confirmed: true,
+    controlledChecks: true,
+    providerOptions: [{ initialAlternatives: ['de', 'fi'] }],
+  })
+  await activate()
+  assert.equal((await state()).providers[0].initialAlternatives, undefined)
+  await page.evaluate(() => window.probes.push('config_rejected'))
+  await page.getByRole('button', { name: 'Проверить маршрут' }).click()
+  await page.locator('.hero-target').filter({ hasText: 'Backup' }).waitFor()
+  assert.deepEqual(
+    (await calls()).filter((c) => c.op === 'replace').map((c) => [c.provider, c.selected]),
+    [[2, 0]],
+  )
+})
+
 test('first live import starts only the desired services; a stale source cannot confirm a binding', async (t) => {
   const { page, button, dialog, activate, calls, state } = await desktopWindow(t, { fresh: true })
   await button('Добавить провайдера').click()
@@ -2250,7 +2302,7 @@ test('upgrading a saved plan waits for an explicit review and excludes the pause
   await button('Подключиться').waitFor()
   assert.deepEqual(await calls(), [])
   await button('Сервер · Primary').click()
-  assert.equal(await button('Пинг · сервер 1').count(), 0)
+  assert.equal(await button('Проверить HTTPS · сервер 1').count(), 0)
   await button('Закрыть').click()
   await button('Пауза · Primary').click()
   assert.equal((await state()).providers[0].paused, true)
@@ -2411,7 +2463,7 @@ test('paused providers keep their queue positions, are skipped on restart and ca
   )
   await button('Сервер · Primary').click()
   await dialog.getByText(/Провайдер на паузе/).waitFor()
-  assert.equal(await button('Пинг · сервер 1').count(), 0)
+  assert.equal(await button('Проверить HTTPS · сервер 1').count(), 0)
   await dialog.locator('.node-row').last().click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await state()).providers[0].selected, 1)
@@ -2510,7 +2562,7 @@ test('DNS preference travels with start, probe, replace and ping, and stays isol
   assert.equal((await state()).providers[0].secureDns, true)
   assert.ok((await calls()).filter((c) => c.provider).every((c) => c.secure_dns === true))
   await button('Сервер · Primary').click()
-  await button('Пинг · сервер 1').click()
+  await button('Проверить HTTPS · сервер 1').click()
   await page.waitForFunction(() => window.pings.length === 1)
   assert.deepEqual(await page.evaluate(() => window.pings[0]), {
     id: (await state()).providers[0].sourceId,

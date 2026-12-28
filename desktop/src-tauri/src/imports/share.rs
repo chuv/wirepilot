@@ -4,7 +4,7 @@ use super::{INVALID, MAX_LINK, Result, UNSUPPORTED, formats, link_label};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-fn unescape(raw: &str) -> Result<String> {
+pub(super) fn unescape(raw: &str) -> Result<String> {
     if raw.match_indices('%').any(|(i, _)| {
         !raw.as_bytes()
             .get(i + 1..i + 3)
@@ -34,7 +34,14 @@ impl Params {
 
     fn parse(raw: &str) -> Result<Self> {
         let mut p = Self::default();
-        for pair in raw.split('&').filter(|v| !v.is_empty()) {
+        for (i, pair) in raw.split('&').enumerate().filter(|(_, v)| !v.is_empty()) {
+            // A copied HTML link may use &amp; between parameters. Never
+            // unescape credentials, values or a subscription URL as HTML.
+            let pair = if i == 0 {
+                pair
+            } else {
+                pair.strip_prefix("amp;").unwrap_or(pair)
+            };
             let (key, value) = pair.split_once('=').ok_or(INVALID)?;
             p.insert(&unescape(key)?, unescape(value)?)?;
         }
@@ -86,7 +93,10 @@ impl Params {
         }
         let mut fp = self.take("fp");
         if security == "reality" {
-            self.optional("spx", &["", "/"])?;
+            self.optional("spx", &["", "/"])
+                .map_err(|_| formats::REALITY_OPTIONS)?;
+            self.optional("pqv", &[""])
+                .map_err(|_| formats::REALITY_OPTIONS)?;
             tls["reality"] =
                 json!({"enabled":true,"public_key":self.take("pbk"),"short_id":self.take("sid")});
             if fp.is_empty() {
@@ -176,6 +186,20 @@ impl Params {
         }
         // Apply share-link defaults only. Preserve an explicit ALPN and the
         // exact connection parameters of already converted JSON records.
+        if out["tls"]["enabled"] == true && out["tls"].get("server_name").is_none() {
+            // Preserve the complete HTTP Host, including an optional port.
+            // Both the Host and the derived TLS name still have to pass
+            // Profile::valid_provider. Never infer a name from an IP literal.
+            if out["transport"]["type"] == "ws"
+                && let Some(host) = out["transport"]["headers"]["Host"].as_str()
+                && let Ok((name, _)) = endpoint(host)
+                && name.parse::<std::net::IpAddr>().is_err()
+            {
+                out["tls"]["server_name"] = json!(name);
+            } else if out["type"] == "vmess" {
+                out["tls"]["server_name"] = out["server"].clone();
+            }
+        }
         if out["tls"]["enabled"] == true && out["tls"].get("alpn").is_none() {
             match out["transport"]["type"].as_str() {
                 Some("ws" | "httpupgrade") => out["tls"]["alpn"] = json!(["http/1.1"]),
@@ -241,12 +265,7 @@ fn vmess(encoded: &str) -> Result<(Value, String)> {
     fields.0.insert("type".into(), net);
     fields.transport(&mut out)?;
     match fields.take("tls").as_str() {
-        "tls" => {
-            fields.tls(&mut out, "tls")?;
-            if out["tls"].get("server_name").is_none() {
-                out["tls"]["server_name"] = out["server"].clone();
-            }
-        }
+        "tls" => fields.tls(&mut out, "tls")?,
         "" | "none" => {
             for key in ["sni", "alpn", "fp"] {
                 fields.optional(key, &[""])?;
@@ -316,6 +335,9 @@ pub(super) fn plain_node(link: &str) -> Result<(Value, String)> {
     let (user, server) = authority.split_once('@').ok_or(INVALID)?;
     let (host, port) = endpoint(server)?;
     let mut params = Params::parse(query)?;
+    params.optional("headertype", &["", "none"])?;
+    params.optional("path", &[""])?;
+    params.optional("host", &[""])?;
     if params.take("encryption") != "none"
         || params.take("security") != "none"
         || !matches!(params.take("type").as_str(), "tcp" | "raw")
@@ -392,6 +414,9 @@ pub(super) fn node(link: &str) -> Result<(Value, String)> {
             params.transport(&mut out)?;
         }
         "hy2" | "hysteria2" => {
+            if params.0.contains_key("mport") {
+                return Err(formats::PORT_RANGE);
+            }
             if let Some(extra) = params.0.remove("xray-extra-params") {
                 quic_preferences(&extra)?;
             }
@@ -400,8 +425,15 @@ pub(super) fn node(link: &str) -> Result<(Value, String)> {
             params.alias("sni", "hostname")?;
             params.optional("ech", &["0"])?;
             params.tls(&mut out, "tls")?;
-            if let Some(kind) = params.0.remove("obfs") {
+            if let Some(kind) = params.0.remove("obfs")
+                && !matches!(kind.as_str(), "none" | "plain")
+            {
                 out["obfs"] = json!({"type":kind,"password":params.take("obfs-password")});
+            }
+            for (key, name) in [("up", "up_mbps"), ("down", "down_mbps")] {
+                if let Some(value) = params.0.remove(key) {
+                    out[name] = json!(super::clash::mbps(Value::String(value)).ok_or(INVALID)?);
+                }
             }
         }
         "tuic" => {
@@ -422,6 +454,7 @@ pub(super) fn node(link: &str) -> Result<(Value, String)> {
             params.tls(&mut out, "tls")?;
         }
         "ss" => {
+            params.optional("outline", &["1"])?;
             let credentials = if user.contains(':') {
                 user
             } else {

@@ -19,7 +19,23 @@ A client may use a different storage layout. If its profiles are missing, try se
 
 **Review the selection.** New profiles with cached servers are preselected. Existing copies and subscriptions that require a download start unchecked. A repeat import replaces an existing copy only when you select it. Pause the active provider or switch to another one first. If you have no providers yet, check which one will be used first. It may connect after import. Add backups separately.
 
-WirePilot stores an independent encrypted copy of each selected record. Editing or deleting the original client configuration has no effect on a saved provider. A copied subscription retains its own HTTPS URL for manual refresh. Refresh contacts the provider directly and may count as a device activation. Changes made by the provider, including revocation, still apply. Refreshing a subscription can replace local edits. Failed downloads, HTML pages and empty results leave the saved servers in place.
+WirePilot stores an independent encrypted copy of each selected record. Editing or deleting the original client configuration has no effect on a saved provider. A copied subscription retains its own HTTPS URL for manual refresh. Refresh contacts the provider directly and may count as a device activation. Changes made by the provider, including revocation, still apply. Refreshing a subscription can replace local edits. Failed downloads, HTML pages and empty results leave the saved servers in place. If the selected server no longer matches exactly, review the proposed replacement before saving. Cancel to keep your old copy.
+
+### Compatibility and skipped entries
+
+WirePilot imports individual servers. It rejects recognized proxy chains and routed load balancers because using an intermediate server on its own could change your exit. Client routing rules, DNS policies and local listeners stay in the original app. A list can contain independent working servers alongside unsupported entries. When available, the summary separates duplicates, provider notices, unsupported settings and malformed entries. Older copies and some app caches only have a total.
+
+- For VLESS, VMess and Trojan WebSocket share links with TLS, an explicit server name takes priority. If omitted, WirePilot can use the DNS name in the WebSocket Host header. The HTTP header keeps its port. Certificate verification remains enabled.
+- Supported variants include Outline Shadowsocks keys with `outline=1`, Hysteria2 connections with upload and download rates, and INCY imports containing a Base64 WireGuard client file. Hysteria2 port hopping, custom REALITY `spiderX` paths and additional verification keys require a different configuration.
+- Send each subscription as a single HTTPS URL or an open client import link. Encode embedded URLs with multiple query parameters when using a wrapper such as `hiddify://install-sub?url=…`. Nested import actions and automatic downloads from server lists are unsupported.
+
+### Checking servers
+
+On the first connection to a new subscription, WirePilot tries up to three servers in list order before the configured backups. It saves the first successful HTTPS result as your selection. This search excludes paused providers, subscriptions containing WireGuard or AmneziaWG, and unencrypted VLESS. Existing selections stay pinned. Select a server manually to stop automatic selection even before the first successful connection.
+
+In **Providers → Server**, use **HTTPS** on a row or filter the list and choose **Check matches**. A check sends a real request through the selected server without switching your apps to it. Up to four tests run at once. Stop cancels queued tests. Requests already in progress may finish. Results show time to the first response and do not establish UDP support. The active WireGuard peer uses its existing tunnel. Another profile with the same key pair may show as busy.
+
+For manual tests using a successful system DNS lookup, WirePilot uses one public IP address. A domain-based gRPC transport without TLS cannot be tested this way because the transport would lose its original authority. The saved connection stays unchanged.
 
 ### Subscription downloads
 
@@ -29,7 +45,7 @@ Some providers require a [device ID (HWID)](https://docs.rw/features/hwid-device
 
 - The ID comes from a random local seed and the HTTPS origin (host and port). WirePilot does not read hardware serial numbers. Links on the same origin share an ID, even when a subscription token changes.
 - Approval applies to this subscription and its manual refreshes. The ID stays stable across app updates while the local data remains intact. If local data is lost or replaced, refresh stops before sending a different ID. Removing a local subscription does not unregister the device with the provider.
-- If an imported client record or a previously saved subscription starts requiring an ID, add the HTTPS link separately to review the request.
+- WirePilot also asks for approval when an uncached client import or a manual refresh first requires an ID. Declining keeps the previous plan. A batch that fails before saving rolls back the new local copies. This cannot undo registration with the provider.
 
 ### VLESS without TLS
 

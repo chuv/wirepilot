@@ -92,6 +92,9 @@ export interface Provider extends ProviderOptions {
   source: string
   country: Country
   selected: number
+  // Countries of nodes 1 and 2, only until a new subscription connects
+  // or the user explicitly picks a node. Never infer this for old plans.
+  initialAlternatives?: Country[]
   origin?: string
   kind?: SourceKind
   sourceId?: string
@@ -101,6 +104,7 @@ export interface Provider extends ProviderOptions {
   total?: number
   expire?: number
   skipped?: number
+  skip_reasons?: { duplicates: number; notices: number; unsupported: number; invalid: number }
 }
 export interface Application {
   name: string
@@ -597,12 +601,33 @@ export function decodePlan(mode: Mode, text: string | null, mac = false) {
         !Number.isSafeInteger(p.selected) ||
         p.selected < 0 ||
         p.selected >= Math.max(p.servers ?? 1, 1) ||
+        (p.initialAlternatives !== undefined &&
+          (mode !== 'monitor' ||
+            p.kind !== 'subscription' ||
+            !p.sourceId ||
+            p.selected !== 0 ||
+            !Array.isArray(p.initialAlternatives) ||
+            !p.initialAlternatives.length ||
+            p.initialAlternatives.length > Math.min(2, (p.servers ?? 0) - 1) ||
+            p.initialAlternatives.some(
+              (c) => typeof c !== 'string' || (c !== 'local' && !/^[a-z]{2}$/.test(c)),
+            ))) ||
         (p.kind !== undefined && !Object.hasOwn(kindLabels, p.kind)) ||
         (p.sourceId !== undefined &&
           (mode !== 'monitor' ||
             !p.kind ||
             !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(p.sourceId))) ||
         (p.servers !== undefined && (!Number.isSafeInteger(p.servers) || p.servers < 0)) ||
+        (p.skip_reasons !== undefined &&
+          (!p.skip_reasons ||
+            typeof p.skip_reasons !== 'object' ||
+            Object.keys(p.skip_reasons).length !== 4 ||
+            [
+              p.skip_reasons.duplicates,
+              p.skip_reasons.notices,
+              p.skip_reasons.unsupported,
+              p.skip_reasons.invalid,
+            ].some((n) => !Number.isSafeInteger(n) || n < 0))) ||
         [p.upload, p.download, p.total, p.expire, p.skipped].some(
           (n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0),
         ),

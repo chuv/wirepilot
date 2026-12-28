@@ -83,10 +83,20 @@ async function open(t, { fresh = false, english = false } = {}) {
         if (op === 'cisco_status') return { installed: false }
         if (op === 'source_metadata') return { ...quota, id: args.id }
         if (op === 'config_text') return 'synthetic-only\nsecond line'
-        if (op === 'refresh_source' && args.id === id) return { ...data, ...quota, id: next }
+        if (op === 'refresh_source' && args.id === id) {
+          if (window.refreshError) throw window.refreshError
+          if (window.deviceRequired) {
+            preview = { kind: 'subscription', id: 'preview:' + ++serial, device_required: true }
+            return preview
+          }
+          return { ...data, ...quota, id: next }
+        }
         if (op === 'match_node' && args.previous === id && args.selected === 1 && args.current === next)
-          return 2
-        if (op === 'remove_source' && args.id === id) return
+          return window.changed ? null : 2
+        if (op === 'remove_source' && [id, next].includes(args.id)) {
+          window.removedId = args.id
+          return
+        }
         if (op === 'discover_sources' && args.legacy[0] === id) {
           if (args.folder && window.cancelFolder) return null
           if (args.folder === false) return { sources: [], warnings: [] }
@@ -104,7 +114,13 @@ async function open(t, { fresh = false, english = false } = {}) {
           if (preview) throw Error('Previous selection still pending')
           const handle = 'preview:' + ++serial
           if (args.text === 'first line\nsecond line' && args.png === null)
-            preview = { ...data, ...quota, id: handle, kind: 'config' }
+            preview = {
+              ...data,
+              ...quota,
+              id: handle,
+              kind: 'config',
+              ...(window.reasons && { skip_reasons: window.reasons }),
+            }
           else if (args.archive === btoa('wireguard-zip'))
             preview = {
               kind: 'config',
@@ -146,6 +162,11 @@ async function open(t, { fresh = false, english = false } = {}) {
             if (args.confirmDevice !== true) throw 'missing_confirmation'
           } else if (Object.keys(args).length !== 1) throw Error('Unexpected save arguments')
           if (args.source === local.id) return { ...local, id: next }
+          if (args.source === 'uncached') {
+            if (window.failSave) throw window.failSave
+            preview = { kind: 'subscription', id: 'preview:' + ++serial, device_required: true }
+            return preview
+          }
           if (args.source && args.source === preview?.id) {
             const stored = { ...data, ...preview, id: next }
             preview = undefined
@@ -172,7 +193,7 @@ async function open(t, { fresh = false, english = false } = {}) {
         if (op === 'ping_node') {
           if (window.hold) await new Promise((resolve) => window.pending.push(resolve))
           if (args.index === 1) throw 'ping_timeout'
-          return { ms: 10 + args.index, method: args.index === 0 ? 'tcp' : 'https' }
+          return { ms: 10 + args.index, method: window.tcpOnly ? 'tcp' : 'https' }
         }
         throw Error('Unexpected operation')
       },
@@ -228,14 +249,119 @@ test('config disclosure is explicit, closing scrubs edits, refresh preserves mat
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /edited-only|synthetic-only/)
 })
 
+test('refresh and client clones require explicit, single-use HWID approval', async (t) => {
+  for (const refresh of [true, false]) {
+    const { page, button, saved } = await open(t)
+    const original = await saved()
+    await page.evaluate(() => (window.deviceRequired = true))
+    if (refresh) {
+      await button('Редактировать Test').click()
+      await button('Конфигурация').click()
+    } else {
+      await button('Добавить провайдера').click()
+      await button('Выбрать папку').click()
+      await page.getByRole('checkbox', { name: /Cached/ }).uncheck()
+      await page.getByRole('checkbox', { name: /Remote/ }).check()
+    }
+    for (const cancel of [true, false]) {
+      if (refresh) {
+        await button('Обновить подписку').click()
+        await button('Обновить').click()
+      } else await button('Импортировать · 1').click()
+      const approve = button('Отправить ID и загрузить')
+      await approve.waitFor()
+      assert.equal(await approve.isDisabled(), true)
+      assert.deepEqual(await saved(), original)
+      assert.equal(await page.evaluate(() => window.saves.some((s) => s.confirmDevice)), false)
+      if (cancel) {
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(() => window.calls.includes('discard_source'))
+      } else {
+        await page.getByRole('checkbox', { name: /Отправлять ID/ }).check()
+        await approve.click()
+      }
+    }
+    await page.getByRole('dialog').first().waitFor({ state: 'hidden' })
+    assert.deepEqual(await page.evaluate(() => window.saves.filter((s) => s.confirmDevice)), [
+      { source: 'preview:2', confirmDevice: true },
+    ])
+    assert.equal((await saved()).length, refresh ? 1 : 2)
+    assert.doesNotMatch(JSON.stringify(await saved()), /hwid|preview:|confirmDevice/i)
+  }
+})
+
+test('a changed server must be reviewed before replacing the saved copy', async (t) => {
+  const { page, button, saved } = await open(t)
+  const original = await saved()
+  await page.evaluate(() => (window.changed = true))
+  await button('Редактировать Test').click()
+  await button('Конфигурация').click()
+  for (const cancel of [true, false]) {
+    await button('Обновить подписку').click()
+    await button('Обновить').click()
+    await page.getByText(/Сохранить новый выбор/).waitFor()
+    await page.getByText(/Server 0/).waitFor()
+    assert.deepEqual(await saved(), original)
+    if (cancel) {
+      await button('Отмена').click()
+      await page.waitForFunction(() => window.removedId?.startsWith('bbbbbbbb'))
+    } else await button('Сохранить').click()
+  }
+  await page.waitForFunction(() => window.removedId?.startsWith('aaaaaaaa'))
+  assert.equal((await saved())[0].selected, 0)
+})
+
+test('bulk import identifies the failed row and rolls back earlier encrypted copies', async (t) => {
+  const { page, button, saved } = await open(t)
+  const original = await saved()
+  await button('Добавить провайдера').click()
+  await button('Выбрать папку').click()
+  await page.getByRole('checkbox', { name: /Remote/ }).check()
+  await page.evaluate(() => (window.failSave = 'subscription_rate_limit'))
+  await button('Импортировать · 2').click()
+  await page
+    .getByRole('alert')
+    .filter({ hasText: /Источник № 3 .*429/ })
+    .waitFor()
+  assert.deepEqual(await saved(), original)
+  assert.ok(await page.evaluate(() => window.removedId?.startsWith('bbbbbbbb')))
+})
+
+test('only skip counters survive preview, save and the next metadata read', async (t) => {
+  const { page, button, saved } = await open(t)
+  await page.evaluate(() => (window.reasons = { duplicates: 1, unsupported: 1, secret: 'private-label' }))
+  await button('Добавить провайдера').click()
+  await page.getByLabel('Файл конфигурации').setInputFiles({
+    name: 'synthetic.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('first line\nsecond line'),
+  })
+  await button('Добавить').click()
+  const details = /Пропущено записей 2 · Повторы 1 · Не поддерживаются 1/
+  await page.getByRole('dialog').getByText(details).waitFor()
+  await button('Импортировать').click()
+  await page.locator('.subscription-info').filter({ hasText: details }).waitFor()
+  assert.deepEqual((await saved())[1].skip_reasons, { duplicates: 1, unsupported: 1, notices: 0, invalid: 0 })
+  assert.doesNotMatch(JSON.stringify(await saved()), /private-label/)
+})
+
+test('a TCP-only reading never counts as an HTTPS success', async (t) => {
+  const { page, button } = await open(t)
+  await button('Сервер · Test').click()
+  await page.evaluate(() => (window.tcpOnly = true))
+  const check = button('Проверить HTTPS · сервер 1')
+  await check.click()
+  await check.filter({ hasText: 'Ошибка' }).waitFor()
+})
+
 test('node probes run on demand with at most four requests, cancel the queue on close and retain in-memory readings', async (t) => {
   const { page, button } = await open(t)
   await button('Сервер · Test').click()
   const count = () => page.evaluate(() => window.calls.filter((op) => op === 'ping_node').length)
   assert.equal(await count(), 0)
-  await button('Пинг · сервер 1').click()
-  await button('Пинг · сервер 1')
-    .filter({ hasText: /10 мс\s*TCP/ })
+  await button('Проверить HTTPS · сервер 1').click()
+  await button('Проверить HTTPS · сервер 1')
+    .filter({ hasText: /10 мс\s*HTTPS/ })
     .waitFor()
   const query = page.getByLabel('Поиск серверов')
   await query.fill('Trojan')
@@ -243,8 +369,8 @@ test('node probes run on demand with at most four requests, cancel the queue on 
   await page.getByText('Тайм-аут', { exact: true }).waitFor()
   assert.equal(await count(), 2)
   await query.fill('')
-  await button('Пинг · сервер 3').click()
-  await button('Пинг · сервер 3')
+  await button('Проверить HTTPS · сервер 3').click()
+  await button('Проверить HTTPS · сервер 3')
     .filter({ hasText: /12 мс\s*HTTPS/ })
     .waitFor()
   await page.evaluate(() => (window.hold = true))
@@ -253,8 +379,8 @@ test('node probes run on demand with at most four requests, cancel the queue on 
   await button('Закрыть').click()
   await page.evaluate(() => window.pending.splice(0).forEach((release) => release()))
   await button('Сервер · Test').click()
-  await button('Пинг · сервер 1')
-    .filter({ hasText: /10 мс\s*TCP/ })
+  await button('Проверить HTTPS · сервер 1')
+    .filter({ hasText: /10 мс\s*HTTPS/ })
     .waitFor()
   assert.equal(await count(), 7)
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /ping_node|timeout|method/)

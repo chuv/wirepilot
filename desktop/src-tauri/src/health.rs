@@ -117,6 +117,10 @@ fn check_owner(port: u16, pid: u32) -> Result<()> {
 
 fn timing(output: &[u8], port: u16, detail: &mut Option<u32>) -> Result<u64> {
     let response = std::str::from_utf8(output).map_err(|_| LOCAL)?;
+    let (response, handshake) = response.rsplit_once('|').ok_or(LOCAL)?;
+    if !handshake.parse::<f64>().is_ok_and(|t| t > 0.0 && t <= 4.0) {
+        return Err(LOCAL);
+    }
     let (tuple, seconds) = response.rsplit_once('|').ok_or(LOCAL)?;
     let result = check_response(tuple.as_bytes(), port);
     if result == Err(REJECTED) {
@@ -130,23 +134,7 @@ fn timing(output: &[u8], port: u16, detail: &mut Option<u32>) -> Result<u64> {
     Ok(((value * 1000.0).round() as u64).max(1))
 }
 
-fn connected(output: &str, appconnect: &str, port: u16) -> bool {
-    let Some((tuple, _)) = output.rsplit_once('|') else {
-        return false;
-    };
-    tuple
-        .split_once('|')
-        .is_some_and(|(_, peer)| peer == format!("127.0.0.1|{port}"))
-        && appconnect.parse::<f64>().is_ok_and(|t| t > 0.0 && t <= 4.0)
-}
-
-fn run(
-    mut cmd: Command,
-    port: u16,
-    until: Instant,
-    detail: &mut Option<u32>,
-    tls: &mut bool,
-) -> Result<u64> {
+fn run(mut cmd: Command, port: u16, until: Instant, detail: &mut Option<u32>) -> Result<u64> {
     let mut child = cmd.spawn().map_err(|_| LOCAL)?;
     let status = loop {
         if Instant::now() >= until {
@@ -170,21 +158,21 @@ fn run(
         .code()
         .and_then(|code| u32::try_from(code).ok())
         .filter(|code| *code != 0);
-    // curl can supply handshake timing even if the site never replied.
-    // Require a completed TLS connection via the expected local listener
-    // before repeating a failed transfer against a second destination.
-    let mut output = String::new();
+    transfer_status(status.code())?;
+    let mut output = Vec::new();
     child
         .stdout
         .take()
         .ok_or(LOCAL)?
         .take(96)
-        .read_to_string(&mut output)
+        .read_to_end(&mut output)
         .map_err(|_| LOCAL)?;
-    let (tuple, appconnect) = output.rsplit_once('|').unwrap_or(("", ""));
-    *tls = connected(tuple, appconnect, port);
-    match status.code() {
-        Some(0) => timing(tuple.as_bytes(), port, detail),
+    timing(&output, port, detail)
+}
+
+fn transfer_status(code: Option<i32>) -> Result<()> {
+    match code {
+        Some(0) => Ok(()),
         Some(28) => Err(TIMEOUT),
         // Network, TLS, empty reply, send/receive, HTTP/2 or SOCKS handshake.
         Some(6 | 16 | 18 | 35 | 52 | 55 | 56 | 60 | 92 | 97) => Err(FAILED),
@@ -194,11 +182,11 @@ fn run(
     }
 }
 
-fn first_success(mut attempt: impl FnMut(&'static str, &mut bool) -> Result<u64>) -> Result<u64> {
-    let mut tls = false;
-    match attempt(ENDPOINTS[0], &mut tls) {
-        Err(REJECTED) => attempt(ENDPOINTS[1], &mut tls),
-        Err(FAILED | TIMEOUT) if tls => attempt(ENDPOINTS[1], &mut tls),
+// One destination may be blocked before TLS. Try the other through the same
+// owned SOCKS listener, with the same certificate checks and shared deadline.
+fn first_success(mut attempt: impl FnMut(&'static str) -> Result<u64>) -> Result<u64> {
+    match attempt(ENDPOINTS[0]) {
+        Err(REJECTED | FAILED | TIMEOUT) => attempt(ENDPOINTS[1]),
         other => other,
     }
 }
@@ -209,7 +197,8 @@ pub fn measure(port: u16, pid: u32, detail: &mut Option<u32>) -> Result<u64> {
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     let dir = system_dir()?;
-    first_success(|endpoint, tls| {
+    first_success(|endpoint| {
+        *detail = None;
         check_owner(port, pid)?;
         let start = Instant::now();
         if start >= deadline {
@@ -220,7 +209,6 @@ pub fn measure(port: u16, pid: u32, detail: &mut Option<u32>) -> Result<u64> {
             port,
             deadline.min(start + Duration::from_secs(4)),
             detail,
-            tls,
         );
         check_owner(port, pid)?;
         result
@@ -235,18 +223,18 @@ mod tests {
     fn https_time_excludes_process_startup_and_validates_curl_metric() {
         let mut cause = None;
         assert_eq!(
-            timing(b"204|127.0.0.1|2316|0.03145", 2316, &mut cause),
+            timing(b"204|127.0.0.1|2316|0.03145|0.021", 2316, &mut cause),
             Ok(31)
         );
         assert_eq!(
-            timing(b"403|127.0.0.1|2316|0.03145", 2316, &mut cause),
+            timing(b"403|127.0.0.1|2316|0.03145|0.021", 2316, &mut cause),
             Err(REJECTED)
         );
         assert_eq!(cause, Some(403));
         for invalid in ["NaN", "-0.1", "20", "x"] {
             assert_eq!(
                 timing(
-                    format!("204|127.0.0.1|2316|{invalid}").as_bytes(),
+                    format!("204|127.0.0.1|2316|{invalid}|0.021").as_bytes(),
                     2316,
                     &mut cause
                 ),
@@ -303,22 +291,23 @@ mod tests {
     }
 
     #[test]
-    fn try_another_destination_only_after_a_completed_site_handshake() {
-        let tuple = "000|127.0.0.1|2316|0.000000";
-        assert!(connected(tuple, "0.124", 2316));
-        assert!(!connected(tuple, "0.124", 2317));
+    fn a_successful_http_status_alone_never_confirms_https() {
         for invalid in ["0.000000", "NaN", "-10.0", "10.0", ""] {
-            assert!(!connected(tuple, invalid, 2316));
+            let output = format!("204|127.0.0.1|2316|0.03145|{invalid}");
+            assert_eq!(timing(output.as_bytes(), 2316, &mut None), Err(LOCAL));
         }
-        for failure in [FAILED, TIMEOUT] {
+    }
+
+    #[test]
+    fn the_first_site_can_fail_before_tls_without_condemning_the_tunnel() {
+        for code in [6, 28, 35, 60, 97] {
             assert_eq!(
-                first_success(|url, tls| {
+                first_success(|url| {
                     if url == ENDPOINTS[0] {
-                        *tls = true;
-                        Err(failure)
-                    } else {
-                        Ok(12)
+                        transfer_status(Some(code))?;
                     }
+                    assert_eq!(url, ENDPOINTS[1]);
+                    timing(b"204|127.0.0.1|2316|0.012|0.009", 2316, &mut None)
                 }),
                 Ok(12)
             );
@@ -326,24 +315,37 @@ mod tests {
     }
 
     #[test]
-    fn never_retry_an_unconfirmed_transport() {
+    fn retry_remote_failures_once_and_never_mask_local_errors() {
+        assert_eq!(transfer_status(Some(7)), Err(LOCAL));
+        assert_eq!(transfer_status(None), Err(LOCAL));
         for code in [TIMEOUT, REJECTED, FAILED, LOCAL, "profile_offline"] {
             let mut urls = Vec::new();
-            let result = first_success(|url, _| {
+            let result = first_success(|url| {
                 urls.push(url);
                 Err(code)
             });
             assert_eq!(result, Err(code));
-            let expected = if code == REJECTED { 2 } else { 1 };
+            let expected = if matches!(code, TIMEOUT | REJECTED | FAILED) {
+                2
+            } else {
+                1
+            };
             assert_eq!(urls, ENDPOINTS[..expected]);
         }
         assert_eq!(
-            first_success(|url, _| if url == ENDPOINTS[0] {
-                Err(REJECTED)
+            first_success(|url| if url == ENDPOINTS[0] {
+                Err(FAILED)
             } else {
-                Ok(12)
+                timing(b"204|127.0.0.1|2317|0.012|0.009", 2316, &mut None)
             }),
-            Ok(12)
+            Err(LOCAL)
+        );
+        assert_eq!(
+            first_success(|url| {
+                assert_eq!(url, ENDPOINTS[0]);
+                Ok(31)
+            }),
+            Ok(31)
         );
     }
 }

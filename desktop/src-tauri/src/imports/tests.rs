@@ -766,6 +766,59 @@ fn plain_download_requires_a_new_preview_and_cannot_replace_a_protected_provider
 }
 
 #[test]
+fn clone_and_refresh_device_prompts_keep_the_source_and_reject_a_downgrade() {
+    let _guard = PREVIEW_TEST.lock().unwrap();
+    let dir = temporary_dir();
+    let url = "https://unit.test/sub/example";
+    let challenge = |refresh: bool| {
+        let mut source = Payload::parse(url).unwrap();
+        source.origin = Some("b".repeat(64));
+        let request = |link: &str, id: Option<&str>| {
+            assert!(link == url && id.is_none());
+            Err("subscription_hwid_required")
+        };
+        if refresh {
+            source
+                .replaced(URL)
+                .unwrap()
+                .download_or_challenge(&dir, false, request)
+                .unwrap()
+        } else {
+            source.resolve(&dir, false, request).unwrap()
+        }
+    };
+    for refresh in [true, false] {
+        let review = input::preview(challenge(refresh)).unwrap();
+        assert!(review.device_required && review.servers.is_none());
+        discard(&review.id);
+        assert!(confirm_device(&dir, &review.id).is_err());
+    }
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    for refresh in [true, false] {
+        let downloaded = challenge(refresh)
+            .resolve(&dir, true, |link, id| {
+                assert!(link == url && id.is_some());
+                Ok((URL.into(), Metadata::default()))
+            })
+            .unwrap()
+            .checked()
+            .unwrap();
+        assert!(downloaded.device_binding.is_some());
+        assert!(downloaded.origin == Some("b".repeat(64)));
+        assert_eq!(
+            challenge(refresh)
+                .resolve(&dir, true, |_, _| Ok((
+                    PLAIN_LINK.into(),
+                    Metadata::default()
+                )))
+                .err(),
+            Some("plain_vless_review")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn device_challenge_is_one_shot_scoped_to_the_origin_and_independent_of_plain_consent() {
     let _guard = PREVIEW_TEST.lock().unwrap();
     let dir = temporary_dir();

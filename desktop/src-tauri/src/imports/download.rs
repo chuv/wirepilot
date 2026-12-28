@@ -24,6 +24,8 @@ const TLS: &str = "subscription_tls";
 const DENIED: &str = "subscription_denied";
 const MISSING: &str = "subscription_missing";
 const HTTP: &str = "subscription_http";
+const RATE_LIMIT: &str = "subscription_rate_limit";
+const SERVER: &str = "subscription_server";
 const REDIRECT: &str = "subscription_redirect";
 const LARGE: &str = "subscription_large";
 const HTML: &str = "subscription_html";
@@ -334,13 +336,7 @@ fn parse(addr: &Url, bytes: &[u8]) -> Result<Response> {
                 }
                 // Some panels serve valid links as text/html. Check the body,
                 // not just the MIME type, and never echo a landing page.
-                if ["<!doctype html", "<html", "<head", "<body", "<title"]
-                    .iter()
-                    .any(|tag| {
-                        body.get(..tag.len())
-                            .is_some_and(|s| s.eq_ignore_ascii_case(tag))
-                    })
-                {
+                if body.starts_with('<') {
                     return Err(HTML);
                 }
                 let mut metadata = Metadata::default();
@@ -352,6 +348,8 @@ fn parse(addr: &Url, bytes: &[u8]) -> Result<Response> {
             204 => return Err(EMPTY),
             401 | 403 | 407 => return Err(DENIED),
             404 | 410 => return Err(MISSING),
+            429 => return Err(RATE_LIMIT),
+            500..=599 => return Err(SERVER),
             _ => return Err(HTTP),
         }
     }
@@ -512,8 +510,11 @@ mod tests {
             (407, DENIED),
             (404, MISSING),
             (410, MISSING),
-            (429, HTTP),
-            (502, HTTP),
+            (400, HTTP),
+            (429, RATE_LIMIT),
+            (500, SERVER),
+            (502, SERVER),
+            (599, SERVER),
             (302, REDIRECT),
         ] {
             let response = format!("HTTP/2 {status}\r\n\r\n<html>synthetic</html>");
@@ -532,6 +533,8 @@ mod tests {
             ("\n<!DOCTYPE html><html>", HTML),
             ("\u{feff} <HtMl lang=\"en\">", HTML),
             ("<body>synthetic</body>", HTML),
+            ("<!-- gateway -->\n<html>", HTML),
+            ("<script>location.replace('/')</script>", HTML),
         ] {
             let response = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
             assert_eq!(parse(&addr, response.as_bytes()).err(), Some(expected));

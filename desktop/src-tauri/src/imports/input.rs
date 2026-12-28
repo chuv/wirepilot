@@ -21,10 +21,16 @@ pub fn inspect(text: Option<String>, png: Option<String>) -> Result<Stored> {
         }
         _ => return Err(INVALID),
     };
-    let payload = match Payload::input(&text) {
-        Ok(payload) => payload,
+    preview(Payload::input_with(&text, for_review)?)
+}
+
+// Only an explicit preview may offer a separate plaintext review. A scan
+// of an installed profile still uses the normal protected parser.
+fn for_review(text: &str) -> Result<Payload> {
+    match Payload::parse(text) {
+        Ok(payload) => Ok(payload),
         Err(error @ (super::UNSUPPORTED | INVALID)) => {
-            let raw = formats::trim(&text);
+            let raw = formats::trim(text);
             if raw.contains(['\n', '\r'])
                 && raw.split(['\n', '\r']).any(|line| {
                     line.trim_start()
@@ -34,16 +40,15 @@ pub fn inspect(text: Option<String>, png: Option<String>) -> Result<Stored> {
             {
                 return Err("separate_subscriptions");
             }
-            let mut plain = formats::plain_document(&text).map_err(|_| error)?;
+            let mut plain = formats::plain_document(text).map_err(|_| error)?;
             if super::single_vless(raw) {
                 plain.kind = "vless".into();
                 plain.link = Some(raw.into());
             }
-            plain
+            Ok(plain)
         }
-        Err(error) => return Err(error),
-    };
-    preview(payload)
+        Err(error) => Err(error),
+    }
 }
 
 pub fn inspect_zip(data: String) -> Result<Stored> {
@@ -120,8 +125,54 @@ pub(super) fn qr_text(bytes: &[u8]) -> Result<String> {
     String::from_utf8(code.decode().map_err(|_| ERROR)?.payload).map_err(|_| ERROR)
 }
 
+// Decode only the envelope. A literal URI retains its own escapes, plus
+// signs and query order. Never pass the result through another envelope.
+fn inner_uri(value: &str) -> Result<String> {
+    let inner = if value.contains("://") {
+        value.to_owned()
+    } else {
+        super::share::unescape(value)?
+    };
+    if inner.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    Ok(inner)
+}
+
+fn remote_profile(input: &str) -> Result<Payload> {
+    let (outer, _) = input.split_once('#').unwrap_or((input, ""));
+    let (_, query) = outer.split_once('?').ok_or(INVALID)?;
+    let mut url = None;
+    let mut name = None;
+    for pair in query.split('&').filter(|v| !v.is_empty()) {
+        let (key, value) = pair.split_once('=').ok_or(INVALID)?;
+        match key {
+            "url" if url.is_none() => url = Some(inner_uri(value)?),
+            "name" if name.is_none() => {
+                name = Some(super::share::unescape(&value.replace('+', " "))?)
+            }
+            _ => return Err(INVALID),
+        }
+    }
+    let url = url.ok_or(INVALID)?;
+    if !url.to_ascii_lowercase().starts_with("https://") {
+        return Err(INVALID);
+    }
+    let mut payload = Payload::parse(&url)?;
+    payload.metadata.title = name
+        .as_deref()
+        .and_then(super::labels::title)
+        .or_else(|| super::labels::title(&super::link_label(input)))
+        .or(payload.metadata.title);
+    Ok(payload)
+}
+
 impl Payload {
     pub(super) fn input(text: &str) -> Result<Self> {
+        Self::input_with(text, Self::parse)
+    }
+
+    fn input_with(text: &str, parse: impl FnOnce(&str) -> Result<Self>) -> Result<Self> {
         if text.len() > MAX_DOCUMENT || text.contains('\0') {
             return Err(INVALID);
         }
@@ -134,7 +185,7 @@ impl Payload {
             return Err("vpn_profile");
         }
         if input.len() > MAX_LINK || input.contains(['\r', '\n']) {
-            return Self::parse(text);
+            return parse(text);
         }
         let lower = input.to_ascii_lowercase();
         if ["happ://crypt", "incy://crypt", "v2raytun://crypt"]
@@ -146,24 +197,17 @@ impl Payload {
         if lower.starts_with("ssconf://") {
             return Self::parse(&format!("https://{}", &input["ssconf://".len()..]));
         }
-        if lower.starts_with("clash://install-config?") {
-            let outer = url::Url::parse(input).map_err(|_| INVALID)?;
-            let mut url = None;
-            let mut name = None;
-            for (key, value) in outer.query_pairs() {
-                match key.as_ref() {
-                    "url" if url.is_none() => url = Some(value),
-                    "name" => name = super::labels::title(&value),
-                    _ => return Err(INVALID),
-                }
-            }
-            let url = url.ok_or(INVALID)?;
-            if !url.to_ascii_lowercase().starts_with("https://") {
-                return Err(INVALID);
-            }
-            let mut payload = Self::parse(&url)?;
-            payload.metadata.title = name.or(payload.metadata.title);
-            return Ok(payload);
+        if [
+            "clash://install-config?",
+            "hiddify://install-sub?",
+            "hiddify://install-config?",
+            "v2ray://install-config?",
+            "sing-box://import-remote-profile?",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+        {
+            return remote_profile(input);
         }
         for prefix in [
             "happ://add/",
@@ -175,22 +219,17 @@ impl Payload {
             if !lower.starts_with(prefix) {
                 continue;
             }
-            let value = &input[prefix.len()..];
-            // A plain nested URI keeps all of its escapes and query order.
-            let decoded;
-            let inner = if value.contains("://") {
-                value
-            } else {
-                decoded = percent_encoding::percent_decode_str(value)
-                    .decode_utf8()
-                    .map_err(|_| INVALID)?;
-                &decoded
-            };
-            if !inner.contains("://") || inner.chars().any(char::is_control) {
+            let inner = inner_uri(&input[prefix.len()..])?;
+            if !inner.contains("://") {
+                if prefix == "incy://import/" {
+                    // This form carries a Base64 WireGuard client config.
+                    // A Base64 URL must never initiate a download.
+                    return super::wireguard::encoded_client(&inner);
+                }
                 return Err(INVALID);
             }
-            return Self::parse(inner);
+            return parse(&inner);
         }
-        Self::parse(text)
+        parse(text)
     }
 }

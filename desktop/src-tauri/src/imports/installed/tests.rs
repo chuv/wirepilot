@@ -150,6 +150,44 @@ fn v2rayn_preserves_cache_and_manual_nodes_without_reviving_stale_or_disabled_re
 const YAML: &str = "proxies:\n- {name: Example, type: ss, server: example.test, port: 443, cipher: aes-128-gcm, password: synthetic}\n";
 
 #[test]
+fn an_edited_chain_never_falls_back_to_an_old_subscription_url() {
+    let (_dir, base) = temporary();
+    let profiles = base.join("profiles");
+    fs::create_dir(&profiles).unwrap();
+    fs::write(
+        base.join("profiles.yaml"),
+        "items:\n- {type: remote, uid: remote, url: 'https://unit.test/feed', file: remote.yaml}",
+    )
+    .unwrap();
+    fs::write(
+        profiles.join("remote.yaml"),
+        format!("{YAML}proxy-groups:\n- {{name: relay, type: relay, proxies: [Example, Other]}}"),
+    )
+    .unwrap();
+    let scan = verge::read(&base).unwrap();
+    assert!(scan.rows.is_empty());
+    assert_eq!(scan.warnings, [formats::CHAIN]);
+
+    let db = base.join("db.sqlite");
+    sqlite::fixture(&db);
+    let configs = base.join("configs");
+    fs::create_dir(&configs).unwrap();
+    fs::write(
+        configs.join("remote.json"),
+        r#"{"outbounds":[{"type":"trojan","detour":"first"}]}"#,
+    )
+    .unwrap();
+    let scan = hiddify::scan_paths(&db, Some(&configs), "", 0).unwrap();
+    // The other, independent URL in the fixture remains available.
+    assert_eq!(scan.rows.len(), 1);
+    assert_eq!(
+        scan.rows[0].1.link.as_deref(),
+        Some("https://example.test/node")
+    );
+    assert_eq!(scan.warnings, [formats::CHAIN]);
+}
+
+#[test]
 fn verge_uses_index_and_never_opens_paths_outside_profiles() {
     let (_dir, base) = temporary();
     let verge = base.join(VERGE);

@@ -1,6 +1,6 @@
 //! Read a WireGuard export in memory. Paths are never passed to the OS.
 //! Configs become independent server choices, never a set of system tunnels.
-use super::{MAX_DOCUMENT, Metadata, Payload, Result, formats, wireguard};
+use super::{MAX_DOCUMENT, Metadata, Payload, Result, SkipReasons, formats, wireguard};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
@@ -16,7 +16,7 @@ pub(super) fn configs(data: &[u8]) -> Result<Payload> {
     }
     let mut available = MAX_DOCUMENT;
     let mut nodes = Vec::new();
-    let mut skipped = 0;
+    let mut skipped = SkipReasons::default();
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|_| INVALID)?;
         let path = entry.enclosed_name().ok_or(INVALID)?;
@@ -49,19 +49,27 @@ pub(super) fn configs(data: &[u8]) -> Result<Payload> {
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty() && !line.starts_with(['#', ';']));
-        if ini.is_some_and(|v| {
+        if !ini.is_some_and(|v| {
             v.split('#')
                 .next()
                 .unwrap_or("")
                 .trim()
                 .eq_ignore_ascii_case("[Interface]")
-        }) && let Some(Ok(mut payload)) = wireguard::document(&text)
-            && let Some(node) = payload.nodes.pop()
-            && !nodes.contains(&node)
-        {
-            nodes.push(node);
-        } else {
-            skipped += 1;
+        }) {
+            skipped.invalid += 1;
+            continue;
+        }
+        match wireguard::document(&text) {
+            Some(Ok(mut payload)) => {
+                let node = payload.nodes.pop().ok_or(INVALID)?;
+                if nodes.contains(&node) {
+                    skipped.duplicates += 1;
+                } else {
+                    nodes.push(node);
+                }
+            }
+            Some(Err("wireguard_option" | "wireguard_peer")) => skipped.unsupported += 1,
+            _ => skipped.invalid += 1,
         }
     }
     if nodes.is_empty() {
@@ -77,13 +85,15 @@ pub(super) fn configs(data: &[u8]) -> Result<Payload> {
     } else {
         None
     };
+    let total = skipped.total();
     Ok(Payload {
         kind: "config".into(),
         nodes,
         raw,
         metadata: Metadata {
             title: Some(name.into()),
-            skipped: (skipped > 0).then_some(skipped),
+            skipped: (total > 0).then_some(total),
+            skip_reasons: (total > 0).then_some(skipped),
             ..Default::default()
         },
         ..Default::default()
@@ -125,6 +135,8 @@ mod tests {
         let payload = configs(&packed).unwrap();
         assert_eq!(payload.nodes.len(), 2);
         assert_eq!(payload.metadata.skipped, Some(2));
+        let reasons = payload.metadata.skip_reasons.unwrap();
+        assert_eq!((reasons.duplicates, reasons.invalid), (1, 1));
         let shown = serde_json::to_string(&payload.describe("id".into())).unwrap();
         assert!(
             !shown.contains("secret") && !shown.contains("192.0.2.") && shown.contains("AmneziaWG")

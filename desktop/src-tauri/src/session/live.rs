@@ -85,6 +85,31 @@ impl Drop for ProbeLease {
     }
 }
 
+// Parallel catalog tests and live switches otherwise all see the same free
+// port while their managers are starting. Hold the reservation until bind
+// succeeds or the attempt fails, and never hold the mutex during IPC.
+static STARTING: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+struct StartingPort(u16);
+impl StartingPort {
+    fn reserve(skipped: &[u16], choose: impl FnOnce(Vec<u16>) -> Result<u16>) -> Result<Self> {
+        let mut starting = STARTING.lock().map_err(|_| "probe_busy")?;
+        let port = choose(skipped.iter().chain(starting.iter()).copied().collect())?;
+        if !starting.insert(port) {
+            return Err("probe_busy");
+        }
+        Ok(Self(port))
+    }
+}
+impl Drop for StartingPort {
+    fn drop(&mut self) {
+        if let Ok(mut starting) = STARTING.lock() {
+            starting.remove(&self.0);
+        }
+    }
+}
+
 // A candidate owns the actual manager and engine. Promote this exact process
 // after measuring it. Never replay "start" for an already tested endpoint.
 struct Route {
@@ -100,7 +125,9 @@ impl Route {
         let mut peer = bundle.manager()?;
         let mut skipped = vec![2316];
         for _ in 0..5 {
-            let port = crate::ports::choose(skipped.clone(), None)?;
+            let reservation =
+                StartingPort::reserve(&skipped, |ports| crate::ports::choose(ports, None))?;
+            let port = reservation.0;
             let mut r = peer.call(json!({
                 "op":"start","profile":profile,"port":port,
                 "secure_dns":secure
@@ -208,8 +235,8 @@ fn candidate(
     // its resolver after an adapter change. Do not retry that same lookup.
     let mut fallback = observation.fallback;
     loop {
-        let mut route = Route::open(bundle, profile, s.secure_dns || fallback, fallback)?;
         observation.detail = None;
+        let mut route = Route::open(bundle, profile, s.secure_dns || fallback, fallback)?;
         match route.measure(&mut observation.detail) {
             Ok(ms) => {
                 let l = route.owner.listener;
@@ -313,12 +340,28 @@ pub fn probe_candidate(
         }
         recovery_lease(route.wg_id, wireguard_id(&profile))?
     };
-    let (trial, ms) = candidate(&bundle, &profile, &target, &mut Observation::default())?;
-    trial.stop()?;
+    let ms = private_probe(&bundle, &profile, &target, false)?;
     if session()?.recovery_route(&active)?.owner != expected {
         return Err("settings_changed");
     }
     Ok(json!({"method":"https","ms":ms}))
+}
+
+// A test never publishes or promotes its engine. Keep the bundle pinned until
+// the manager has acknowledged shutdown, including when a DNS retry is needed.
+fn private_probe(
+    bundle: &Bundle,
+    profile: &Value,
+    target: &Selection,
+    fallback: bool,
+) -> Result<u64> {
+    let mut observation = Observation {
+        fallback,
+        ..Observation::default()
+    };
+    let (trial, ms) = candidate(bundle, profile, target, &mut observation)?;
+    trial.stop()?;
+    Ok(ms)
 }
 
 fn recovery_lease(
@@ -331,9 +374,8 @@ fn recovery_lease(
     ProbeLease::reserve(target)
 }
 
-// Only catalog entries may be timed. TCP measures transport connection time,
-// never claims a successful authenticated tunnel. UDP transports use a separate
-// short-lived engine and an end-to-end HTTPS test instead.
+// Only catalog entries may be tested. A listening TCP port says nothing about
+// credentials or forwarding, so every protocol must complete an HTTPS request.
 pub fn ping_node(
     core: &std::sync::Mutex<Session>,
     dir: &Path,
@@ -342,7 +384,6 @@ pub fn ping_node(
     secure_dns: bool,
     system_dns: bool,
 ) -> Result<Value> {
-    use std::net::{TcpStream, ToSocketAddrs};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static LIVE: AtomicUsize = AtomicUsize::new(0);
     struct Slot;
@@ -368,11 +409,12 @@ pub fn ping_node(
         if let Some(route) = &session.route
             && route.wg_id == Some(key)
         {
-            if !session
-                .selection
-                .as_ref()
-                .is_some_and(|s| s.source == id && s.selected == index)
-            {
+            if !session.selection.as_ref().is_some_and(|s| {
+                s.source == id
+                    && s.selected == index
+                    && s.system_dns == system_dns
+                    && s.secure_dns == secure_dns
+            }) {
                 return Err("probe_busy");
             }
             let listener = route.owner.listener;
@@ -384,12 +426,6 @@ pub fn ping_node(
     } else {
         None
     };
-    let host = profile["server"].as_str().ok_or("invalid_profile")?;
-    let port = profile["server_port"]
-        .as_u64()
-        .and_then(|v| u16::try_from(v).ok())
-        .ok_or("invalid_profile")?;
-
     let selection = Selection {
         provider: 1,
         port: 0,
@@ -398,55 +434,90 @@ pub fn ping_node(
         secure_dns,
         system_dns,
     };
-    let full = || -> Result<Value> {
-        let (route, ms) = candidate(
-            &Bundle::open()?,
-            &profile,
-            &selection,
-            &mut Observation::default(),
-        )?;
-        route.stop()?;
-        Ok(json!({"method":"https","ms":ms}))
-    };
-    if host.parse::<std::net::IpAddr>().is_err() && secure_dns {
-        return if eligible_for_dns(&profile) {
-            full()
-        } else {
-            Err("ping_dns")
-        };
-    }
-    let mut addresses = match (host, port).to_socket_addrs() {
-        Ok(rows) => rows
-            .filter(|a| public_ip(a.ip()))
-            .take(4)
-            .collect::<Vec<_>>(),
-        Err(_) if selection.should_retry_dns(&profile, "probe_dns", false) => return full(),
-        Err(_) => return Err("ping_dns"),
-    };
-    if addresses.is_empty() {
-        return Err("ping_dns");
-    }
-    if profile["type"] == "wireguard"
-        || matches!(
-            profile["outbound"]["type"].as_str(),
-            Some("hysteria2" | "tuic" | "hysteria")
-        )
+    measure_saved(
+        profile,
+        &selection,
+        |host| {
+            use std::net::ToSocketAddrs;
+            (host, 0)
+                .to_socket_addrs()
+                .map(|rows| rows.map(|a| a.ip()).collect())
+        },
+        |trial, fallback| private_probe(&Bundle::open()?, trial, &selection, fallback),
+    )
+}
+
+// Only rewrite the transient, validated vault copy. Preserve the implicit
+// names the bundled transports derive from the original endpoint. Without
+// TLS, gRPC has no separate authority field and cannot be pinned faithfully.
+fn pin_probe(profile: &mut Value, answers: Vec<std::net::IpAddr>) -> Result<()> {
+    let address = answers
+        .into_iter()
+        .map(|ip| ip.to_canonical())
+        .filter(|&ip| public_ip(ip))
+        .min_by_key(std::net::IpAddr::is_ipv6)
+        .ok_or("ping_dns")?;
+    let host = profile["server"]
+        .as_str()
+        .ok_or("invalid_profile")?
+        .to_owned();
+    let port = profile["server_port"].as_u64().ok_or("invalid_profile")?;
+    let tls = profile["tls"].is_object();
+    if tls
+        && profile["tls"]["server_name"]
+            .as_str()
+            .is_none_or(str::is_empty)
     {
-        return full();
+        profile["tls"]["server_name"] = json!(host);
     }
-    addresses.sort_by_key(|s| s.is_ipv6());
-    let deadline = Instant::now() + Duration::from_secs(3);
-    for addr in addresses {
-        let start = Instant::now();
-        let wait = deadline.saturating_duration_since(start);
-        if wait.is_zero() {
-            break;
-        }
-        if TcpStream::connect_timeout(&addr, wait.min(Duration::from_millis(1800))).is_ok() {
-            return Ok(json!({"method":"tcp","ms":start.elapsed().as_millis().max(1)}));
+    if let Some(transport) = profile.get_mut("transport").filter(|v| !v.is_null()) {
+        match transport["type"].as_str() {
+            Some("ws") if transport["headers"].is_null() => {
+                transport["headers"] = json!({"Host":format!("{host}:{port}")});
+            }
+            Some("httpupgrade") if !tls && transport["host"].as_str().is_none_or(str::is_empty) => {
+                transport["host"] = json!(format!("{host}:{port}"));
+            }
+            Some("ws" | "httpupgrade") => (),
+            Some("grpc" | "xhttp") if tls => (),
+            _ => return Err("probe_unavailable"),
         }
     }
-    Err("ping_timeout")
+    profile["server"] = json!(address);
+    Ok(())
+}
+
+fn measure_saved(
+    mut profile: Value,
+    selection: &Selection,
+    resolve: impl FnOnce(&str) -> io::Result<Vec<std::net::IpAddr>>,
+    probe: impl FnOnce(&Value, bool) -> Result<u64>,
+) -> Result<Value> {
+    let host = profile["server"].as_str().ok_or("invalid_profile")?;
+    // Secure DNS stays in the engine. A successful system lookup must not
+    // trigger a second, unchecked lookup between validation and connection.
+    let fallback = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !public_ip(ip) {
+            return Err("ping_dns");
+        }
+        false
+    } else if selection.secure_dns {
+        if !eligible_for_dns(&profile) {
+            return Err("ping_dns");
+        }
+        false
+    } else {
+        match resolve(host) {
+            Ok(rows) => {
+                pin_probe(&mut profile, rows)?;
+                false
+            }
+            Err(_) if selection.should_retry_dns(&profile, "probe_dns", false) => true,
+            Err(_) => return Err("ping_dns"),
+        }
+    };
+    let ms = probe(&profile, fallback)?;
+    Ok(json!({"method":"https","ms":ms}))
 }
 
 #[derive(Deserialize, Clone, PartialEq, Eq)]
@@ -1118,6 +1189,184 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concurrent_trials_skip_each_others_starting_ports_until_release() {
+        let next = |busy: Vec<u16>| {
+            (42000..42004)
+                .find(|p| !busy.contains(p))
+                .ok_or("probe_busy")
+        };
+        let launching = StartingPort::reserve(&[2316, 42000], next).unwrap();
+        let second = StartingPort::reserve(&[2316, 42000], next).unwrap();
+        assert_eq!((launching.0, second.0), (42001, 42002));
+        drop(launching);
+        assert_eq!(
+            StartingPort::reserve(&[2316, 42000], next).unwrap().0,
+            42001
+        );
+    }
+
+    fn manual_trial() -> (Selection, Value) {
+        let selection = Selection {
+            port: 0,
+            provider: 1,
+            source: "synthetic".into(),
+            selected: 0,
+            secure_dns: false,
+            system_dns: false,
+        };
+        let profile = json!({
+            "type":"node","server":"edge.example.org","server_port":8443,
+            "outbound":{"type":"trojan","password":"synthetic"},
+            "tls":{"enabled":true}, "transport":{"type":"ws"}
+        });
+        assert!(wirepilot::Profile::valid_provider(&profile));
+        (selection, profile)
+    }
+
+    #[test]
+    fn manual_tcp_tests_require_the_private_https_result() {
+        let (mut selection, mut profile) = manual_trial();
+        selection.secure_dns = true;
+        assert_eq!(
+            measure_saved(
+                profile.clone(),
+                &selection,
+                |_| panic!(),
+                |trial, fallback| {
+                    assert_eq!(trial, &profile);
+                    assert!(!fallback);
+                    Ok(93)
+                }
+            ),
+            Ok(json!({"method":"https","ms":93}))
+        );
+        for error in [
+            "probe_failed",
+            "probe_timeout",
+            "config_rejected",
+            "stop_failed",
+        ] {
+            assert_eq!(
+                measure_saved(profile.clone(), &selection, |_| panic!(), |_, _| Err(error)),
+                Err(error)
+            );
+        }
+        for host in ["10.0.0.1", "::1", "internal.local"] {
+            profile["server"] = json!(host);
+            assert_eq!(
+                measure_saved(profile.clone(), &selection, |_| panic!(), |_, _| panic!()),
+                Err("ping_dns")
+            );
+        }
+    }
+
+    #[test]
+    fn system_lookup_pins_one_public_ip_and_preserves_tls_and_transport_names() {
+        let (mut selection, mut profile) = manual_trial();
+        let v6 = "2606:4700:4700::1111".parse().unwrap();
+        let v4 = "1.1.1.1".parse().unwrap();
+        for system_dns in [false, true] {
+            selection.system_dns = system_dns;
+            measure_saved(
+                profile.clone(),
+                &selection,
+                |host| {
+                    assert_eq!(host, "edge.example.org");
+                    Ok(vec![v6, v4])
+                },
+                |trial, fallback| {
+                    assert!(!fallback);
+                    assert!(wirepilot::Profile::valid_provider(trial));
+                    assert_eq!(trial["server"], "1.1.1.1");
+                    assert_eq!(trial["tls"]["server_name"], "edge.example.org");
+                    assert_eq!(
+                        trial["transport"]["headers"]["Host"],
+                        "edge.example.org:8443"
+                    );
+                    Ok(31)
+                },
+            )
+            .unwrap();
+        }
+        profile["tls"]["server_name"] = json!("origin.example.org");
+        profile["transport"]["headers"] = json!({"host":"cdn.example.org"});
+        pin_probe(&mut profile, vec![v6]).unwrap();
+        assert!(wirepilot::Profile::valid_provider(&profile));
+        assert_eq!(profile["server"], "2606:4700:4700::1111");
+        assert_eq!(profile["tls"]["server_name"], "origin.example.org");
+        assert_eq!(
+            profile["transport"]["headers"],
+            json!({"host":"cdn.example.org"})
+        );
+    }
+
+    #[test]
+    fn pinning_never_changes_a_plain_transport_authority() {
+        let (_, mut profile) = manual_trial();
+        let v4 = "1.1.1.1".parse().unwrap();
+        profile["tls"] = Value::Null;
+        profile["outbound"] = json!({"type":"vmess","uuid":Uuid::from_u128(42).to_string()});
+        profile["transport"] = json!({"type":"grpc"});
+        assert!(wirepilot::Profile::valid_provider(&profile));
+        assert_eq!(pin_probe(&mut profile, vec![v4]), Err("probe_unavailable"));
+        profile["transport"] = json!({"type":"httpupgrade"});
+        pin_probe(&mut profile, vec![v4]).unwrap();
+        assert!(wirepilot::Profile::valid_provider(&profile));
+        assert_eq!(profile["transport"]["host"], "edge.example.org:8443");
+        assert!(profile["tls"].is_null());
+    }
+
+    #[test]
+    fn only_lookup_errors_can_trigger_automatic_secure_dns() {
+        let (mut selection, profile) = manual_trial();
+        let v4 = "1.1.1.1".parse().unwrap();
+        let private = "::ffff:192.168.10.1".parse().unwrap();
+        let mut mixed = profile.clone();
+        pin_probe(&mut mixed, vec![private, v4]).unwrap();
+        assert_eq!(mixed["server"], "1.1.1.1");
+        for rows in [vec![], vec![private]] {
+            assert_eq!(
+                measure_saved(profile.clone(), &selection, |_| Ok(rows), |_, _| panic!()),
+                Err("ping_dns")
+            );
+        }
+        measure_saved(
+            profile.clone(),
+            &selection,
+            |_| Err(io::ErrorKind::NotFound.into()),
+            |trial, fallback| {
+                assert!(fallback);
+                assert_eq!(trial, &profile);
+                Ok(31)
+            },
+        )
+        .unwrap();
+        selection.system_dns = true;
+        assert_eq!(
+            measure_saved(
+                profile,
+                &selection,
+                |_| Err(io::ErrorKind::NotFound.into()),
+                |_, _| panic!()
+            ),
+            Err("ping_dns")
+        );
+    }
+
+    #[test]
+    fn only_probe_errors_are_relabelled_on_replacement() {
+        for code in [
+            "config_rejected",
+            "start_failed",
+            "check_timeout",
+            "probe_busy",
+            "stop_failed",
+        ] {
+            assert_eq!(candidate_cause(code, None), code);
+        }
+    }
+
     #[test]
     fn recovery_never_reuses_a_live_wireguard_pair() {
         let current = Some([101; 32]);

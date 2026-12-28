@@ -268,3 +268,198 @@ fn clash_aliases_and_bitrate_units_preserve_limits() {
         .replace("2 MBps", "18446744073709551615 TBps");
     assert_eq!(formats::document(&conflict).unwrap().nodes.len(), 1);
 }
+
+#[test]
+fn tls_websocket_uses_the_host_name_only_when_sni_is_absent() {
+    let vmess = |sni: &str| {
+        let body = json!({"v":2,"add":"192.0.2.1","id":ID,"net":"ws",
+            "tls":"tls","host":"cdn.example.test:8443","sni":sni});
+        format!("vmess://{}", STANDARD.encode(body.to_string()))
+    };
+    for (sni, expected) in [
+        ("", "cdn.example.test"),
+        ("origin.example.test", "origin.example.test"),
+    ] {
+        for link in [
+            format!(
+                "vless://{ID}@192.0.2.1?security=tls&type=ws&host=cdn.example.test%3A8443&sni={sni}"
+            ),
+            format!("trojan://synthetic@192.0.2.1?type=ws&host=cdn.example.test:8443&sni={sni}"),
+            vmess(sni),
+        ] {
+            let node = share::node(&link).unwrap().0;
+            let out = &render(&node)["outbounds"][0];
+            assert_eq!(out["tls"]["server_name"], expected);
+            assert_eq!(out["transport"]["headers"]["Host"], "cdn.example.test:8443");
+        }
+    }
+    let base = "trojan://synthetic@192.0.2.1?type=ws&host=";
+    for host in ["192.0.2.4:443", "2001:db8::1"] {
+        let node = share::node(&format!("{base}{host}")).unwrap().0;
+        assert!(node["tls"].get("server_name").is_none());
+    }
+    for host in [
+        "a.test,b.test",
+        "a.test:0",
+        "a.test:65536",
+        "a.test&host=b.test",
+        "a.test&sni=bad",
+        "a.test&sni=x.test&sni=y.test",
+        "a.test&insecure=1",
+    ] {
+        assert!(share::node(&format!("{base}{host}")).is_err());
+    }
+}
+
+#[test]
+fn wrapped_plain_links_use_the_same_explicit_review_as_pasted_links() {
+    let _guard = PREVIEW_TEST.lock().unwrap();
+    let link = PLAIN_LINK.replace("type=tcp", "type=tcp&headerType=none&path=&host=");
+    let encoded = percent_encoding::utf8_percent_encode(&link, percent_encoding::NON_ALPHANUMERIC)
+        .to_string();
+    for prefix in [
+        "happ://add/",
+        "hiddify://import/",
+        "incy://add/",
+        "incy://import/",
+        "v2raytun://import/",
+    ] {
+        for value in [&link, &encoded] {
+            let text = format!("{prefix}{value}");
+            assert!(Payload::input(&text).is_err());
+            let review = inspect(Some(text), None).unwrap();
+            assert!(review.plain_vless);
+            assert_eq!(review.kind, "vless");
+            let saved = input::take(&review.id).unwrap();
+            assert_eq!(saved.link.as_ref(), Some(&link));
+        }
+        for invalid in [
+            link.replace("type=tcp&", ""),
+            link.replace("encryption=none&", ""),
+            link.replace("headerType=none", "headerType=http"),
+            format!("happ://add/{link}"),
+        ] {
+            assert!(inspect(Some(format!("{prefix}{invalid}")), None).is_err());
+        }
+    }
+}
+
+#[test]
+fn remote_profile_wrappers_preserve_tokens_and_reject_other_actions() {
+    for scheme in [
+        "clash://install-config",
+        "hiddify://install-sub",
+        "hiddify://install-config",
+        "v2ray://install-config",
+        "sing-box://import-remote-profile",
+    ] {
+        let url = "https://example.test/x%2Fy?q=a%2Bb+c";
+        let nested = format!("{url}&b=%3D");
+        let encoded =
+            percent_encoding::utf8_percent_encode(&nested, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        for (outer, expected) in [(url, url), (encoded.as_str(), nested.as_str())] {
+            let source = Payload::input(&format!("{scheme}?url={outer}#Demo")).unwrap();
+            assert_eq!(source.link.as_deref(), Some(expected));
+            assert_eq!(source.metadata.title.as_deref(), Some("Demo"));
+            assert!(source.nodes.is_empty());
+        }
+        for bad in [
+            "http://example.test",
+            "https://127.0.0.1",
+            "happ://add/https://example.test",
+            "https://example.test&url=https://next.test",
+            "https://example.test&script=x",
+            "https://example.test&name=one&name=two",
+            "https%3A%2F%2Fexample.test%0A",
+        ] {
+            assert!(Payload::input(&format!("{scheme}?url={bad}")).is_err());
+        }
+    }
+    for inner in [
+        "https://example.test",
+        "happ://add/https://example.test",
+        URL,
+        PLAIN_LINK,
+    ] {
+        assert!(Payload::input(&format!("incy://import/{}", STANDARD.encode(inner))).is_err());
+    }
+}
+
+#[test]
+fn outline_and_hysteria2_do_not_drop_unsupported_parameters() {
+    let ss = format!(
+        "ss://{}@192.0.2.5:8443/",
+        URL_SAFE_NO_PAD.encode("aes-256-gcm:synthetic")
+    );
+    assert_eq!(
+        share::node(&format!("{ss}?outline=1")).unwrap(),
+        share::node(&ss).unwrap()
+    );
+    for query in ["outline=0", "outline=1&outline=1", "outline=1&plugin=demo"] {
+        assert!(share::node(&format!("{ss}?{query}")).is_err());
+    }
+    let hy = "hy2://synthetic@192.0.2.1?sni=example.test";
+    for query in [
+        "obfs=plain&up=10&down=16",
+        "obfs=none&up=10%20Mbps&down=2%20MBps",
+    ] {
+        let node = share::node(&format!("{hy}&{query}")).unwrap().0;
+        let out = &render(&node)["outbounds"][0];
+        assert_eq!(out["up_mbps"], 10);
+        assert_eq!(out["down_mbps"], 16);
+        assert!(out.get("obfs").is_none());
+    }
+    for query in [
+        "obfs=none&obfs-password=test",
+        "obfs=plain&insecure=true",
+        "obfs=bad",
+        "up=1&up=2",
+        "up=1000001",
+        "down=-2",
+        "mport=4000-4020",
+    ] {
+        assert!(share::node(&format!("{hy}&{query}")).is_err());
+    }
+}
+
+#[test]
+fn only_neutral_panel_defaults_may_be_omitted_from_reality() {
+    let regular = share::node(URL).unwrap();
+    let html = URL.replace("#test", "&pqv=#test").replace('&', "&amp;");
+    assert_eq!(share::node(&html).unwrap(), regular);
+    for bad in [
+        html.replace("pqv=", "pqv=required"),
+        html.replace("spx=%2F", "spx=%2Fdemo"),
+        html.replace("#test", "&insecure=1#test"),
+        html.replace("#test", "&amp;fp=chrome#test"),
+    ] {
+        assert!(share::node(&bad).is_err());
+    }
+    let mut row = xray()["outbounds"][0].clone();
+    let original = xray::project(&row).unwrap();
+    let account = &mut row["settings"]["vnext"][0]["users"][0];
+    account["security"] = json!("auto");
+    account["alterId"] = json!(0);
+    for empty in [Value::Null, json!("")] {
+        row["streamSettings"]["realitySettings"]["mldsa65Verify"] = empty;
+        assert_eq!(xray::project(&row).unwrap(), original);
+    }
+    for (path, value) in [
+        (
+            "/streamSettings/realitySettings/mldsa65Verify",
+            json!("required"),
+        ),
+        ("/streamSettings/realitySettings/spiderX", json!("/demo")),
+        ("/streamSettings/security", json!("none")),
+    ] {
+        let mut bad = row.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(xray::project(&bad).is_none());
+    }
+    for (field, value) in [("security", json!("none")), ("alterId", json!(1))] {
+        let mut bad = row.clone();
+        bad["settings"]["vnext"][0]["users"][0][field] = value;
+        assert!(xray::project(&bad).is_none());
+    }
+}

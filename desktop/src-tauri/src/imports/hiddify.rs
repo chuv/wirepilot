@@ -89,10 +89,13 @@ pub(super) fn scan_paths(
                 kind: "config".into(),
                 ..Payload::default()
             });
-        if payload.nodes.is_empty()
-            && let Some(path) = files.get(&name)
-        {
+        if let Some(path) = files.get(&name) {
             match installed::cache(path, &mut budget) {
+                Err(super::formats::CHAIN) => {
+                    result.warnings.push(super::formats::CHAIN);
+                    continue;
+                }
+                _ if !payload.nodes.is_empty() => {}
                 Ok(Some(local)) => {
                     payload.nodes = local.nodes;
                     payload.tags = local.tags;

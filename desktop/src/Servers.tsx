@@ -68,13 +68,15 @@ function protocol(n: ServerNode) {
 
 interface Timing {
   ms: number
-  method: 'tcp' | 'https'
+  method: 'https'
 }
 const errors = () =>
   ({
     timeout: [t('Тайм-аут'), t('Сервер не ответил вовремя.')],
     dns: ['DNS', t('Не удалось получить публичный адрес сервера.')],
     busy: [t('Занято'), t('Дождись завершения других проверок.')],
+    rejected: [t('Отклонён'), problem('probe_rejected')],
+    config: [t('Конфиг'), problem('config_rejected')],
     error: [t('Ошибка'), t('Не удалось проверить соединение с сервером.')],
   }) as const
 type Readings = Record<number, Timing | keyof ReturnType<typeof errors>>
@@ -123,12 +125,14 @@ function usePings(item: Provider, id?: string) {
             ...(item.secureDns ? { secureDns: true } : {}),
             ...(item.systemDns ? { systemDns: true } : {}),
           })
-          if (Number.isFinite(sample.ms) && sample.ms >= 0 && ['tcp', 'https'].includes(sample.method))
-            value = { ms: Math.round(sample.ms), method: sample.method }
+          if (Number.isSafeInteger(sample.ms) && sample.ms > 0 && sample.method === 'https')
+            value = { ms: sample.ms, method: sample.method }
         } catch (e) {
           if (e === 'ping_timeout' || e === 'probe_timeout') value = 'timeout'
           else if (e === 'ping_dns' || e === 'probe_dns') value = 'dns'
           else if (e === 'probe_busy') value = 'busy'
+          else if (e === 'probe_rejected') value = 'rejected'
+          else if (e === 'config_rejected') value = 'config'
         }
         if (signal.aborted) return
         const updated = cache.get(key) ?? {}
@@ -148,7 +152,7 @@ function usePings(item: Provider, id?: string) {
 
 function timing(sample?: Readings[number]) {
   if (typeof sample === 'string') return errors()[sample][0]
-  return sample ? sample.ms + (' ' + t('мс')) : t('Пинг')
+  return sample ? sample.ms + (' ' + t('мс')) : 'HTTPS'
 }
 
 export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provider; close: () => void }) {
@@ -205,11 +209,13 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
       <div className="servers">
         {item.paused && (
           <p className="explain warn">
-            {t('Провайдер на паузе. Выбор сервера сохранится. Подключение и пинг отключены.')}
+            {t('Провайдер на паузе. Выбор сервера сохранится. Подключение и проверки отключены.')}
           </p>
         )}
         {!item.paused && p.reviewPending && (
-          <p className="explain">{t('Пинг станет доступен после подтверждения провайдеров на обзоре.')}</p>
+          <p className="explain">
+            {t('Проверки станут доступны после подтверждения провайдеров на обзоре.')}
+          </p>
         )}
         {active && (
           <div className="current-node">
@@ -329,7 +335,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
                 <button
                   type="button"
                   className={'node-ping ' + (typeof sample === 'string' ? 'warn' : '')}
-                  aria-label={t('Пинг · сервер') + ' ' + (n.index + 1)}
+                  aria-label={t('Проверить HTTPS · сервер') + ' ' + (n.index + 1)}
                   disabled={!!ping.progress}
                   title={
                     typeof sample === 'string'
@@ -353,7 +359,7 @@ export function Servers({ pilot: p, item, close }: { pilot: Pilot; item: Provide
         {pingId && (
           <small>
             {t(
-              'TCP показывает время соединения с сервером, HTTPS — время запроса через него. Сравнивай результаты с одинаковой меткой.',
+              'Проверка отправит HTTPS-запрос через каждый выбранный сервер. Маршрут приложений не изменится.',
             )}
           </small>
         )}

@@ -1,4 +1,4 @@
-import { type Message, t } from './i18n.ts'
+import { type Message, numbered, t } from './i18n.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type {
@@ -37,6 +37,7 @@ import {
   hasNode,
   requireOk,
   startListener,
+  initialChoices,
   checkRoute,
   binding,
   sameEndpoint,
@@ -145,6 +146,12 @@ const messages: Record<string, Message> = {
   v2rayn: 'Часть записей v2rayN пропущена или есть дополнительные подписки без кэша. Проверь список.',
   clash_verge: 'Некоторые профили Clash Verge Rev недоступны. Попробуй экспорт YAML.',
   unsupported_link: 'Не удалось распознать формат или протокол провайдера.',
+  unsupported_reality_options:
+    'Эти параметры REALITY не поддерживаются (spiderX или дополнительная проверка ключа). Запроси совместимую конфигурацию у провайдера.',
+  unsupported_port_range:
+    'Hysteria2 с переключением портов не поддерживается. Запроси у провайдера конфигурацию с одним портом.',
+  unsupported_chain:
+    'В конфигурации есть цепочка прокси или балансировщик. Запроси отдельные серверы, чтобы сохранить нужный выход.',
   subscription_dns: 'Не удалось получить публичный адрес сервера подписки. Проверь DNS и адрес ссылки.',
   subscription_connect: 'Не удалось подключиться к серверу подписки. Проверь адрес и порт.',
   subscription_timeout:
@@ -154,6 +161,8 @@ const messages: Record<string, Message> = {
   subscription_denied: 'Сервер отклонил запрос. Проверь у провайдера доступ к подписке и лимит устройств.',
   subscription_missing: 'Подписка по этой ссылке не найдена. Запроси новую ссылку у провайдера.',
   subscription_http: 'Сервер подписки вернул ошибку HTTP. Попробуй позже.',
+  subscription_rate_limit: 'Слишком много запросов к подписке (HTTP 429). Подожди перед повторной загрузкой.',
+  subscription_server: 'Ошибка на стороне сервера подписки (HTTP 5xx). Попробуй позже.',
   subscription_redirect: 'Сервер перенаправляет запрос. Вставь прямую HTTPS-ссылку на подписку.',
   subscription_large: 'Ответ сервера подписки превышает допустимый размер.',
   subscription_html: 'Сервер вернул веб-страницу. Скопируй у провайдера прямую ссылку на подписку.',
@@ -895,7 +904,9 @@ export function usePilot(mode: Mode, env: Environment) {
     try {
       const result = await checkRoute(
         send,
-        list,
+        // Recovery can promote only the exact endpoint that passed its
+        // consecutive trials. Rollback and relay repair also use fixed nodes.
+        intent === 'return' ? list : list.flatMap(initialChoices),
         active,
         (confirmed) => {
           // Keep the plan and PID-backed assignment together even when the
@@ -923,9 +934,32 @@ export function usePilot(mode: Mode, env: Environment) {
       const reason =
         ms === null ? [result.probeFailure, result.failure].filter(Boolean).map(problem).join(' ') : ''
       setRouteProblem(reason)
-      const name = list.find((x) => x.id === confirmed.id)?.title
+      const provider = list.find((x) => x.id === confirmed.id)
+      const name = provider?.title
+      if (ms !== null && provider?.initialAlternatives) {
+        const selected = confirmed.selected ?? provider.selected
+        const country = selected === 0 ? provider.country : provider.initialAlternatives[selected - 1]
+        const current = lastPlan.current
+        const updated = { ...provider, selected, country, initialAlternatives: undefined }
+        commit({ ...current, providers: current.providers.map((p) => (p.id === updated.id ? updated : p)) })
+        if (selected !== 0)
+          notify(
+            name +
+              ' · ' +
+              t('Выбран доступный сервер') +
+              ' ' +
+              numbered(selected + 1) +
+              ' · HTTPS ' +
+              ms +
+              ' ' +
+              t('мс'),
+          )
+      }
       if (ms === null) notify(reason || t('Проверка не прошла. Резервных провайдеров больше нет.'), true)
-      else if (intent !== 'silent' || confirmed.id !== active.id)
+      else if (
+        (!provider?.initialAlternatives || !confirmed.selected) &&
+        (intent !== 'silent' || confirmed.id !== active.id)
+      )
         notify(name + (' ' + t('· HTTPS через прокси за') + ' ') + ms + (' ' + t('мс')))
       if (desktop && !plan && ms !== null && confirmed.id !== active.id) {
         const recovered = intent === 'return'
@@ -1292,6 +1326,8 @@ export function usePilot(mode: Mode, env: Environment) {
     const old = config.providers.find((p) => p.id === next.id)
     if (!desktop || !old || !hasNode(next)) throw Error('invalid_profile')
     if (old.paused && live?.id === next.id) throw Error('provider_paused')
+    // A live edit targets the exact server the user reviewed.
+    if (live?.id === next.id) next = { ...next, initialAlternatives: undefined }
     const providers = config.providers.map((p) => (p.id === next.id ? next : p))
     if (!live || live.id !== next.id || sameEndpoint(live, next)) {
       saveProviders(providers)
@@ -1326,10 +1362,12 @@ export function usePilot(mode: Mode, env: Environment) {
   function selectNode(p: Provider, node: ServerNode) {
     ensureEditable()
     const providers = config.providers.map((x) =>
-      x.id === p.id ? { ...x, selected: node.index, country: node.country ?? 'local' } : x,
+      x.id === p.id
+        ? { ...x, initialAlternatives: undefined, selected: node.index, country: node.country ?? 'local' }
+        : x,
     )
     if (desktop && live) {
-      if (node.index === p.selected) return
+      if (node.index === p.selected && !p.initialAlternatives) return
       const plan = { ...config, providers }
       restore(mode, JSON.stringify(plan), mac)
       if (live.id === p.id) {

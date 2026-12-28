@@ -1,4 +1,4 @@
-import { t, quote } from './i18n.ts'
+import { t, quote, numbered } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import {
@@ -13,7 +13,8 @@ import {
 } from 'lucide-react'
 import { serverList } from './Servers'
 import { Modal, ProviderForm } from './Forms'
-import { quota, type Stored } from './ConfigEditor'
+import { quota, skippedInfo, type Stored } from './ConfigEditor'
+import { useImportReview } from './ImportReview'
 import {
   kindLabels,
   nextId,
@@ -128,6 +129,7 @@ function demoKind(link: string): SourceKind {
 }
 
 export function ProviderImport({ pilot: p, close }: Props) {
+  const review = useImportReview()
   const [manual, setManual] = useState(false)
   const file = useRef<HTMLInputElement>(null)
   const [pickedFile, chooseFile] = useState<Blob>()
@@ -253,8 +255,8 @@ export function ProviderImport({ pilot: p, close }: Props) {
       replaced: string[] = []
     const next = providers.slice()
     let preferred = p.config.route[0]
-    let reset = false
-    let skipped = 0
+    let position = 0
+    const skipped: Provider[] = []
     try {
       let choices: { value: Stored; src?: Source }[]
       if (from === 'found') {
@@ -279,18 +281,24 @@ export function ProviderImport({ pilot: p, close }: Props) {
         choices = [{ value }]
       }
       for (const { value, src } of choices) {
+        position++
         const old = src && existing(src)
-        const stored: Stored = demo
+        let stored: Stored = demo
           ? value
           : await invoke('save_source', {
               source: value.id,
               ...(value.plain_vless && acceptedPreview === value.id ? { confirmPlain: true } : {}),
               ...(value.device_required && acceptedPreview === value.id ? { confirmDevice: true } : {}),
             })
+        if (!demo && src && stored.device_required)
+          stored = await review.register(stored, src.title ?? src.provider)
         if (!demo && stored.id?.startsWith('preview:')) {
           const device = stored.device_required && linkOnly(stored) && !value.device_required
           const plain = stored.plain_vless && stored.servers
-          if (from === 'found' || !linkOnly(value) || (!device && !plain)) throw Error('source_missing')
+          if (from === 'found' || !linkOnly(value) || (!device && !plain)) {
+            await invoke('discard_source', { id: stored.id }).catch(() => {})
+            throw Error('source_missing')
+          }
           pending.current = stored.id
           setPreview({ from, value: stored })
           setActivity(undefined)
@@ -326,7 +334,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
           sourceId: demo ? undefined : stored.id,
           selected: 0,
         }
-        skipped += row.skipped ?? 0
+        if (row.skipped) skipped.push(row)
         const list = await serverList(row, demo)
         if ((stored.servers ?? 0) !== list.length || (old?.servers && !list.length))
           throw Error('missing_nodes')
@@ -337,9 +345,11 @@ export function ProviderImport({ pilot: p, close }: Props) {
                 previous: old.sourceId,
                 selected: old.selected,
                 current: stored.id,
-              }).catch(() => null)
+              })
           if (index !== null && list[index]) row.selected = index
-          else reset = true
+          else if (!(await review.ask(row.title, list[0]))) throw Error('import_cancelled')
+        } else if (!demo && row.kind === 'subscription' && list.length > 1 && !stored.tunnel && !row.paused) {
+          row.initialAlternatives = list.slice(1, 3).map((node) => node.country ?? 'local')
         }
         row.country = list[row.selected]?.country ?? 'local'
         if (src && src === primary) preferred = row.id
@@ -353,15 +363,21 @@ export function ProviderImport({ pilot: p, close }: Props) {
       if (p.desktop && !providers.length && !next.find((x) => x.id === preferred)?.servers) {
         preferred = next.find((x) => x.servers)?.id ?? preferred
       }
+      position = 0
       p.saveProviders(next, preferred || next[0].id)
     } catch (e) {
       // Saving consumes a preview even if downloading or writing the plan failed.
       setPreview(undefined)
-      setError(
-        (await cleanup(created))
-          ? problem(e)
-          : t('План не записан. Не удалось убрать временную зашифрованную копию.'),
-      )
+      const source = position && from === 'found' ? selected[position - 1] : undefined
+      if (!(await cleanup(created)))
+        setError(t('План не записан. Не удалось убрать временную зашифрованную копию.'))
+      else if (!(e instanceof Error && e.message === 'import_cancelled')) {
+        setError(
+          source
+            ? t('Источник') + ' ' + numbered(sources!.indexOf(source) + 1) + ' · ' + problem(e)
+            : problem(e),
+        )
+      }
       setActivity(undefined)
       return
     }
@@ -369,9 +385,12 @@ export function ProviderImport({ pilot: p, close }: Props) {
     if (!removed) p.notify(t('Провайдеры обновлены. Не удалось удалить старую зашифрованную копию.'), true)
     else if (preview?.value.plain_vless)
       p.notify(t('Провайдер добавлен на паузе. Включи его вручную в списке провайдеров.'))
-    else if (skipped) p.notify(t('Импорт завершён. Пропущено серверов —') + ' ' + skipped, true)
-    else if (reset)
-      p.notify(t('Прежний сервер не найден. Проверь выбор сервера у обновлённых провайдеров.'), true)
+    else if (skipped.length === 1) p.notify(skippedInfo(skipped[0]), true)
+    else if (skipped.length)
+      p.notify(
+        t('Пропущено записей') + ' ' + skipped.reduce((sum, item) => sum + (item.skipped ?? 0), 0),
+        true,
+      )
     else if (p.desktop && from !== 'found' && !next[next.length - 1].servers)
       p.notify(t('Ссылка сохранена. Обнови подписку в конфигурации провайдера.'))
     else if (from === 'found') {
@@ -384,8 +403,22 @@ export function ProviderImport({ pilot: p, close }: Props) {
   const dismiss = () => {
     if (!busy) close()
   }
-  const startup = first && (
-    <small className="warn">{t('При первом импорте прокси может запуститься автоматически.')}</small>
+  const startup = (
+    <>
+      {first && (
+        <small className="warn">{t('При первом импорте прокси может запуститься автоматически.')}</small>
+      )}
+      {p.desktop &&
+        (preview
+          ? linkOnly(preview.value)
+          : selected.some(
+              (s) => !existing(s) && s.kind === 'subscription' && !s.tunnel && s.servers !== 1,
+            )) && (
+          <small>
+            {t('При первом подключении к подписке WirePilot проверит до трёх серверов по порядку.')}
+          </small>
+        )}
+    </>
   )
   const copyHint = !demo && (
     <small>
@@ -442,8 +475,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
           )}
           {!!value.skipped && (
             <small className="warn">
-              {t('Пропущено серверов —') + ' '}
-              {value.skipped}
+              {skippedInfo(value)}
               {t('. Добавятся только совместимые.')}
             </small>
           )}
@@ -516,6 +548,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
   if (sources)
     return (
       <Modal key="sources" title={t('Импорт из приложений')} close={dismiss}>
+        {review.dialog}
         <form
           className="found-profiles"
           aria-busy={busy}
@@ -575,12 +608,7 @@ export function ProviderImport({ pilot: p, close }: Props) {
                             {' ' + t('· через локальный прокси')}
                           </small>
                         )}
-                        {!!s.skipped && (
-                          <small className="warn">
-                            {t('Пропущено серверов —') + ' '}
-                            {s.skipped}
-                          </small>
-                        )}
+                        {!!s.skipped && <small className="warn">{skippedInfo(s)}</small>}
                         {connected(s) ? (
                           <small className="warn">
                             {t('Для обновления поставь провайдера на паузу или выбери другого.')}
