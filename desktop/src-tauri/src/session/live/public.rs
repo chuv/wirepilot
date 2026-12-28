@@ -161,23 +161,31 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<'_, T> {
 async fn explicit_app(client: &TcpStream) -> Option<String> {
     let peer = client.peer_addr().ok()?;
     let local = client.local_addr().ok()?;
-    let lookup = tokio::task::spawn_blocking(move || {
-        #[cfg(windows)]
-        {
-            let mut image = crate::system::client_lookup()?;
-            image(datagrams::client_pid(peer, local)?)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            sockets::client_image(peer.port(), local.port())?
-                .into_os_string()
-                .into_string()
-                .ok()
-        }
-    });
-    tokio::time::timeout(Duration::from_millis(45), lookup)
+    // Queue bursts on the async runtime, never hundreds of OS threads
+    // blocked on libproc. A timed-out syscall keeps its slot until it exits.
+    static LOOKUPS: Semaphore = Semaphore::const_new(4);
+    let lookup = async {
+        let permit = LOOKUPS.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _slot = permit;
+            #[cfg(windows)]
+            {
+                let mut image = crate::system::client_lookup()?;
+                image(datagrams::client_pid(peer, local)?)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                sockets::client_image(peer.port(), local.port())?
+                    .into_os_string()
+                    .into_string()
+                    .ok()
+            }
+        })
         .await
         .ok()?
+    };
+    tokio::time::timeout(Duration::from_millis(45), lookup)
+        .await
         .ok()?
 }
 

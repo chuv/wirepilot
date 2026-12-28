@@ -125,20 +125,15 @@ fn simultaneous_streams_provider_change_reset_and_privacy() {
     service.meter(first, None).add(false, 60);
     let rows = snapshot(Period::Hour).rows;
     assert_eq!(rows.len(), 3);
-    assert!(rows.iter().any(|r| r.key.provider == first.to_string()
-        && r.bytes
-            == Bytes {
-                up: 400000,
-                down: 800000
-            }));
     assert!(
         rows.iter()
-            .any(|r| r.key.provider == second.to_string() && r.bytes.up == 100)
+            .any(|r| r.key.provider == first.to_string() && (r.up, r.down) == (400000.0, 800000.0))
     );
     assert!(
         rows.iter()
-            .any(|r| r.key.app.is_empty() && r.bytes.down == 60)
+            .any(|r| r.key.provider == second.to_string() && r.up == 100.0)
     );
+    assert!(rows.iter().any(|r| r.key.app.is_empty() && r.down == 60.0));
     service.request(Message::Flush).unwrap();
     assert!(
         !fs::read_to_string(&path)
@@ -154,9 +149,9 @@ fn simultaneous_streams_provider_change_reset_and_privacy() {
     service.request(Message::Clear).unwrap().unwrap();
     assert!(!path.exists());
     assert!(snapshot(Period::Live).rows.is_empty());
-    long.add(false, 130);
-    assert_eq!(snapshot(Period::Live).rows[0].bytes.down, 13);
-    assert_eq!(snapshot(Period::Month).rows[0].bytes.down, 130);
+    long.add(false, 131);
+    assert_eq!(snapshot(Period::Live).rows[0].down, 13.1);
+    assert_eq!(snapshot(Period::Month).rows[0].down, 131.0);
 }
 
 #[test]
@@ -178,7 +173,7 @@ fn traffic_idle_and_load() {
     let snap = service
         .request(|tx| Message::Snapshot(Period::Hour, tx))
         .unwrap();
-    assert_eq!(snap.rows[0].bytes.up, 81_920_000_000);
+    assert_eq!(snap.rows[0].up, 81_920_000_000.0);
     let mut store = History::open(Some(path.clone()), now());
     let mut data = Totals::new();
     for i in 0..64 {

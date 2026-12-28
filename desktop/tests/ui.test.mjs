@@ -2287,6 +2287,7 @@ test('a provider refresh keeps its pause and DNS and discards an obsolete engine
   assert.equal(saved.providersReviewedVersion, 2)
   assert.equal(saved.providers[0].id, before.providers[0].id)
   assert.equal(saved.providers[0].sourceId, 'dddddddd-0000-4000-8000-000000000001')
+  assert.equal(saved.providers[0].trafficId, before.providers[0].sourceId)
   assert.ok(!('compat' in saved.providers[0]))
   assert.equal(saved.providers[0].systemDns, true)
   assert.equal(saved.providers[0].paused, true)

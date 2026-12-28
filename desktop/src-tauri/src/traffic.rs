@@ -74,8 +74,8 @@ pub(crate) enum Period {
 struct Row {
     #[serde(flatten)]
     key: Key,
-    #[serde(flatten)]
-    bytes: Bytes,
+    up: f64,
+    down: f64,
 }
 
 #[derive(Serialize)]
@@ -285,13 +285,17 @@ impl Service {
             }
             match message {
                 Some(Message::Snapshot(period, reply)) => {
-                    let totals = match period {
-                        Period::Live => rates(&recent),
-                        _ => history.totals(period, time),
+                    let (totals, divisor) = match period {
+                        Period::Live => (recent_totals(&recent), LIVE as f64),
+                        _ => (history.totals(period, time), 1.0),
                     };
                     let rows = totals
                         .into_iter()
-                        .map(|(key, bytes)| Row { key, bytes })
+                        .map(|(key, bytes)| Row {
+                            key,
+                            up: bytes.up as f64 / divisor,
+                            down: bytes.down as f64 / divisor,
+                        })
                         .collect();
                     let _ = reply.send(Snapshot {
                         rows,
@@ -344,16 +348,12 @@ impl Meter {
     }
 }
 
-fn rates(recent: &VecDeque<(u64, Totals)>) -> Totals {
+fn recent_totals(recent: &VecDeque<(u64, Totals)>) -> Totals {
     let mut result = Totals::new();
     for (_, values) in recent {
         for (key, bytes) in values {
             result.entry(key.clone()).or_default().add(*bytes);
         }
-    }
-    for value in result.values_mut() {
-        value.up = value.up.div_ceil(LIVE);
-        value.down = value.down.div_ceil(LIVE);
     }
     result
 }
