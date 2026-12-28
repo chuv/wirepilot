@@ -1067,6 +1067,19 @@ test('the English preview links to SmartProxy from Overview and the selected bro
   )
 })
 
+test('macOS explains DNS retries and the TCP-only workaround for UDP proxy rules in English', async (t) => {
+  const { page, button, dialog } = await desktopWindow(t, { mac: { interception: true } })
+  await button('Настройки').click()
+  await page.locator('#language').selectOption('en')
+  await button('Applications').click()
+  await button('Add application').click()
+  await button('UDP').click()
+  const hint = dialog.getByText(/DNS retries use TCP outside the proxy/)
+  assert.match(await hint.innerText(), /choose TCP to keep all UDP traffic on the system route/)
+  await button('TCP').click()
+  assert.equal(await hint.count(), 0)
+})
+
 test('macOS application rules use exact app or Unix paths and never send Windows selectors', async (t) => {
   const { page, button, dialog, state, calls, activate, toggle } = await desktopWindow(t, {
     mac: { interception: true },
@@ -1079,7 +1092,11 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   assert.equal(await button('Подстрока').count(), 0)
   await button('Выбрать приложение').click()
   assert.equal(await button('TCP и UDP').getAttribute('aria-pressed'), 'true')
-  await dialog.getByText(/Провайдер должен поддерживать UDP/).waitFor()
+  const hint = dialog.getByText(/Провайдер должен поддерживать UDP/)
+  assert.match(
+    await hint.innerText(),
+    /DNS.*по TCP в обход прокси.*выбери «TCP».*весь UDP шёл системным маршрутом/,
+  )
   await button('Добавить правило').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await calls()).at(-1).op, 'publish')
@@ -1091,7 +1108,7 @@ test('macOS application rules use exact app or Unix paths and never send Windows
   await dialog.getByText(/системных компонентов/).waitFor()
   await value.fill('/usr/bin/curl')
   await button('TCP').click()
-  assert.equal(await dialog.getByText(/Провайдер должен поддерживать UDP/).count(), 0)
+  assert.equal(await hint.count(), 0)
   await button('Добавить правило').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await calls()).at(-1).op, 'publish')

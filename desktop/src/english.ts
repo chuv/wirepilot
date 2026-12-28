@@ -593,8 +593,8 @@ export const english = {
   Другие: 'Other',
   'Если системный DNS не разрешит публичное имя VPN-сервера, WirePilot запросит его у Cloudflare по HTTPS.':
     'If system DNS cannot resolve a public VPN server name, WirePilot will ask Cloudflare over HTTPS.',
-  'Провайдер должен поддерживать UDP. WirePilot отбрасывает перехваченные UDP-пакеты для DNS, IPv6, локальных и рабочих сетей и адресов с отдельным маршрутом.':
-    'The provider must support UDP. WirePilot drops intercepted UDP packets for DNS, IPv6, local and work networks, and destinations with specific routes.',
+  'Провайдер должен поддерживать UDP. WirePilot отбрасывает UDP-пакеты для IPv6, локальных и рабочих сетей и адресов с отдельным маршрутом. Перехваченные DNS-запросы требуют повтора по TCP в обход прокси. При сбоях DNS выбери «TCP», чтобы весь UDP шёл системным маршрутом.':
+    'The provider must support UDP. WirePilot drops UDP packets to IPv6 addresses, local and work networks, and destinations with specific routes. DNS retries use TCP outside the proxy. If DNS fails, choose TCP to keep all UDP traffic on the system route.',
   Подписка: 'Subscription',
   'TCP и UDP': 'TCP and UDP',
   Обзор: 'Overview',

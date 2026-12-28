@@ -1,6 +1,9 @@
 //! Stable SOCKS5 UDP ASSOCIATE for the private ProxyBridge listener.
 //! One client TCP control connection owns one loopback datagram endpoint.
 //! Only the upstream association is replaced when the active provider changes.
+#[cfg(any(test, target_os = "macos"))]
+mod dns;
+
 use super::Listener;
 use super::public::{Exit, Target};
 #[cfg(windows)]
@@ -242,13 +245,17 @@ async fn connect(target: Listener) -> io::Result<Backend> {
 
 // ProxyBridge uses only IPv4/IPv6 literals and unfragmented datagrams.
 // Keep the full SOCKS header, including the original destination, untouched.
-fn valid(packet: &[u8]) -> bool {
+fn header_len(packet: &[u8]) -> Option<usize> {
     let header = match packet {
         [0, 0, 0, 1, ..] => 10,
         [0, 0, 0, 4, ..] => 22,
-        _ => return false,
+        _ => return None,
     };
-    packet.len() >= header && packet[header - 2..header] != [0, 0]
+    (packet.get(header - 2..header)? != [0, 0]).then_some(header)
+}
+
+fn valid(packet: &[u8]) -> bool {
+    header_len(packet).is_some()
 }
 
 // Never wait for I/O under the watch lock. A rapid A -> None -> A transition
@@ -277,6 +284,71 @@ struct Frontend {
 }
 
 impl Frontend {
+    // The authenticated control connection owns a fresh local port.
+    // Verify the reverse UDP socket before sending even a local reply.
+    #[cfg(target_os = "macos")]
+    async fn pin_extension(&mut self, peer: SocketAddrV4) -> io::Result<bool> {
+        if let Some(client) = self.client {
+            return Ok(client == peer);
+        }
+        let relay = self.data.local_addr()?.port();
+        if !tokio::task::spawn_blocking(move || {
+            super::sockets::extension_udp(peer.port(), relay).unwrap_or(false)
+        })
+        .await?
+        {
+            return Ok(false);
+        }
+        self.data.connect(peer).await?;
+        self.client = Some(peer);
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn reply_dns(&self, epoch: &Target, expected: Exit, packet: &mut [u8]) -> io::Result<()> {
+        if let Some(size) = dns::reply(packet) {
+            self.data.writable().await?;
+            if current_io(epoch, Some(expected), || {
+                self.data.try_send(&packet[..size])
+            })? == Some(size)
+            {
+                return Ok(());
+            }
+        }
+        DROPPED.fetch_add(1, Relaxed);
+        Ok(())
+    }
+
+    // A DNS-only flow never needs an upstream UDP association. Leave
+    // the first non-DNS packet queued for the normal relay.
+    #[cfg(target_os = "macos")]
+    async fn wait_for_backend(
+        &mut self,
+        epoch: &Target,
+        expected: Exit,
+        buf: &mut [u8],
+    ) -> io::Result<()> {
+        loop {
+            let (size, _) = self.data.peek_from(buf).await?;
+            if !dns::is_dns(&buf[..size]) {
+                return Ok(());
+            }
+            let Some((size, from)) =
+                current_io(epoch, Some(expected), || self.data.try_recv_from(buf))?
+            else {
+                tokio::task::yield_now().await;
+                continue;
+            };
+            if let Ok(peer) = loopback(from)
+                && self.pin_extension(peer).await?
+            {
+                self.reply_dns(epoch, expected, &mut buf[..size]).await?;
+            } else {
+                REFUSED.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
     fn packet(
         &self,
         epoch: &Target,
@@ -340,29 +412,19 @@ impl Frontend {
             })
             .await?;
             #[cfg(target_os = "macos")]
-            let verified = {
-                let first = self.client.is_none();
-                let relay = self.data.local_addr()?.port();
-                tokio::task::spawn_blocking(move || {
-                    super::sockets::owns_udp(expected.listener.pid, dst.port()).unwrap_or(false)
-                        && (!first
-                            || super::sockets::extension_udp(client.port(), relay).unwrap_or(false))
-                })
-                .await?
-            };
+            let verified = tokio::task::spawn_blocking(move || {
+                super::sockets::owns_udp(expected.listener.pid, dst.port()).unwrap_or(false)
+            })
+            .await?
+                && self.pin_extension(client).await?;
             if !verified {
                 REFUSED.fetch_add(1, Relaxed);
                 continue;
             }
-            // The first valid, owner-checked client endpoint remains pinned
-            // across provider switches. Neither endpoint comes from IPC.
-            #[cfg(target_os = "macos")]
-            if self.client.is_none() {
-                // A fresh loopback socket belongs to just this authenticated
-                // control channel. Have the kernel reject other senders too.
-                self.data.connect(client).await?;
+            #[cfg(windows)]
+            {
+                self.client = Some(client);
             }
-            self.client = Some(client);
             #[cfg(target_os = "macos")]
             let mut verified_ip = None;
             // Bound work per direction even for a continuous video stream.
@@ -379,6 +441,10 @@ impl Frontend {
                 {
                     // The extension only knows the process when a UDP flow
                     // opens. Each datagram can have a different destination.
+                    if outbound && dns::is_dns(&buf[..size]) {
+                        self.reply_dns(epoch, expected, &mut buf[..size]).await?;
+                        continue;
+                    }
                     let Some(ip) = super::mac_relay::destination(&buf[3..size]) else {
                         DROPPED.fetch_add(1, Relaxed);
                         continue;
@@ -476,7 +542,11 @@ pub(super) async fn serve(mut client: TcpStream, mut target: Target, app: Option
         // ProxyBridge can hold hundreds of idle local associations. Do not
         // open a wave of new upstream sockets for them on every handover.
         // Leave the first datagram queued until a verified path is ready.
-        match step(&mut client, &mut target, front.data.peek_from(&mut buf)).await {
+        #[cfg(target_os = "macos")]
+        let pending = front.wait_for_backend(&epoch, expected, &mut buf);
+        #[cfg(windows)]
+        let pending = front.data.peek_from(&mut buf);
+        match step(&mut client, &mut target, pending).await {
             Step::Closed | Step::Ready(Err(_)) => return,
             Step::Changed => continue,
             Step::Ready(Ok(_)) => {}

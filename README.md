@@ -87,7 +87,11 @@ On a Mac, reopen WirePilot yourself after a manual install or an update from 0.8
 
 On macOS, choose **TCP and UDP**, **TCP** or **UDP** when editing an application rule. New rules cover both protocols. Existing TCP rules keep their original scope. UDP requires a provider that can relay datagrams. A successful HTTPS check only tests TCP.
 
-[ProxyBridge selects a UDP flow by process](https://github.com/InterceptSuite/ProxyBridge/blob/v4.3.0_Macos/MacOS/ProxyBridge/extension/AppProxyProvider.swift#L981-L1046) before it knows the destination. WirePilot checks each intercepted datagram and forwards only public IPv4 destinations using the default route. It drops intercepted packets for IPv6, local networks, explicit routes and reserved services such as DNS. If an app needs direct UDP to a local or work network, choose **TCP** for that app. A **Direct** rule keeps the matching traffic on the system route.
+[ProxyBridge selects a UDP flow by process](https://github.com/InterceptSuite/ProxyBridge/blob/v4.3.0_Macos/MacOS/ProxyBridge/extension/AppProxyProvider.swift#L981-L1046) before it knows the destination. WirePilot checks each intercepted datagram and forwards only public IPv4 destinations using the default route. It drops intercepted UDP traffic to IPv6 addresses, local networks, destinations with explicit routes and reserved ports, with one exception for DNS.
+
+For a standard single-question DNS query intercepted on UDP port 53, WirePilot replies locally with the DNS truncation flag (`TC`). This asks the client to retry over TCP to the same DNS server using the system route. WirePilot does not send the query to the proxy provider.
+
+If DNS fails because the client ignores truncated replies or TCP port 53 is unavailable, choose **TCP** for the app. This also helps apps that need direct UDP access to local or work networks. It leaves all of the app's UDP traffic on the system route. A **Direct** rule keeps all matching traffic on the system route.
 
 The rule column in the log describes how a new connection would be handled. Verify the actual network path independently.
 
