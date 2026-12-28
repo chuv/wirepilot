@@ -124,12 +124,18 @@ pub fn admin() -> bool {
 // Inspect image names only. A second packet redirector can invalidate both
 // decisions even when it uses other relay ports. Never stop that process.
 pub fn conflict() -> bool {
+    // Applying rules requires a known clear snapshot. VPN diagnostics must
+    // not claim to have seen another interceptor if the snapshot failed.
+    try_conflict().unwrap_or(true)
+}
+
+pub fn try_conflict() -> Option<bool> {
     // SAFETY: Toolhelp returns a snapshot handle that OwnedHandle closes;
     // Process32NextW reuses the fully initialized record.
     unsafe {
         let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if h == INVALID_HANDLE_VALUE {
-            return true;
+            return None;
         }
         let snapshot = OwnedHandle::from_raw_handle(h);
         let mut entry = PROCESSENTRY32W {
@@ -151,10 +157,10 @@ pub fn conflict() -> bool {
                     | "proxifier.exe"
                     | "wirepilot-bridge.exe"
             ) {
-                return true;
+                return Some(true);
             }
             valid = Process32NextW(snapshot.as_raw_handle(), &mut entry);
         }
-        GetLastError() != ERROR_NO_MORE_FILES
+        (GetLastError() == ERROR_NO_MORE_FILES).then_some(false)
     }
 }

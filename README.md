@@ -45,9 +45,16 @@ The local port stays the same. Existing connections may drop during a switch. Wi
 ### Running and stopping
 
 - The first enabled proxy rule starts interception when the route is ready. Turning off the last one leaves the local proxy available. On Windows, interception requires administrator privileges and uses the included ProxyBridgeCore and WinDivert components.
+- You can start, quit and restart apps while interception is active. Rules apply to new connections. On Windows, **Substring** checks the full path, including the filename, even if the preview showed zero matches. For example, `editor.exe` also matches `my-editor.exe`. Choose **EXE name** to match just the filename or use an exact path to select one copy. Windows selectors use ASCII and ignore case. On macOS, choose the app bundle or an executable by its full path.
 - On macOS, quit the standalone ProxyBridge interface before applying rules. WirePilot starts the verified ProxyBridge 4.3.0 app when needed. The installer preserves an [existing copy](docs/releases.md#proxybridge-on-macos). You can import rules before installing a compatible version.
 - By default WirePilot reconnects at launch. Starting at login and connecting the work VPN at startup are separate preferences. Earlier choices to start offline, close the port or withhold permission for interception are respected.
 - **Settings → End session** stops the proxy and interception, leaving the work VPN alone. Closing the window keeps WirePilot running. Quit from the Windows system tray or macOS menu bar to also stop the built-in OpenConnect tunnel.
+
+### Troubleshooting OpenConnect
+
+Open **Log → Events** to distinguish DNS, connection, timeout, TLS and certificate failures. On Windows, WirePilot checks the gateway through Windows PowerShell before starting OpenConnect. A separate interceptor can affect that check. If a warning appears, check its rules for `powershell.exe` and `openconnect.exe`. The warning alone does not establish why a connection failed.
+
+Events include the failure category, elapsed time and a Windows error number when available. They omit exception text, gateway addresses, certificates and credentials. Older Windows logs can show `oc_trust` for any failure during the TLS handshake.
 
 ### Updates
 

@@ -97,6 +97,24 @@ public func wpOCPickIdentity(_ bytes: UnsafePointer<UInt8>, _ count: Int, _ russ
     }
 }
 
+// Only these categories cross the ABI. NSError can include the gateway URL.
+func gatewayFailure(_ error: Error) -> Int32 {
+    switch (error as? URLError)?.code {
+    case .timedOut: return -5
+    case .cannotFindHost, .dnsLookupFailed: return -6
+    case .cannotConnectToHost, .notConnectedToInternet: return -7
+    case .networkConnectionLost: return -8
+    case .secureConnectionFailed, .appTransportSecurityRequiresSecureConnection: return -9
+    case .clientCertificateRejected: return -10
+    case .clientCertificateRequired: return -11
+    case .serverCertificateHasBadDate, .serverCertificateNotYetValid: return -25
+    case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot: return -2
+    case .badServerResponse, .cannotParseResponse: return -23
+    case .cancelled: return -24
+    default: return -1
+    }
+}
+
 // One serial delegate queue per POST. Only its final callback releases the
 // waiting worker. The delegate never retains any caller-owned pointers.
 private final class GatewayRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -211,22 +229,7 @@ private final class GatewayRequest: NSObject, URLSessionDataDelegate, @unchecked
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error, status == 0 {
-            // Never forward NSError, its URL, localized descriptions or
-            // TLS diagnostics. Only allowlisted categories cross this ABI.
-            switch (error as? URLError)?.code {
-            case .timedOut: status = -5
-            case .cannotFindHost, .dnsLookupFailed: status = -6
-            case .cannotConnectToHost, .notConnectedToInternet: status = -7
-            case .networkConnectionLost: status = -8
-            case .secureConnectionFailed: status = -9
-            case .clientCertificateRejected: status = -10
-            case .clientCertificateRequired: status = -11
-            case .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
-                 .serverCertificateNotYetValid, .appTransportSecurityRequiresSecureConnection: status = -2
-            case .badServerResponse, .cannotParseResponse: status = -23
-            case .cancelled: status = -24
-            default: status = -1
-            }
+            status = gatewayFailure(error)
         }
         done.signal()
     }

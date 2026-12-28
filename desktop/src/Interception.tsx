@@ -155,11 +155,7 @@ export function ConfirmInterception({ p, close }: { p: Pilot; close: () => void 
         )}
       </p>
       {enabled.some((r) => r.match === 'contains') && (
-        <p className="explain warn">
-          {t(
-            'Для подстрок учитываются только запущенные сейчас приложения. Если состав изменится, примени правила заново.',
-          )}
-        </p>
+        <p className="explain">{t('Правила по подстроке действуют и после перезапуска программ.')}</p>
       )}
       {p.conflict && (
         <p className="explain warn">

@@ -20,6 +20,36 @@ pub fn validate_vless(value: serde_json::Value) -> bool {
 
 pub const MAX_PROFILES: usize = 16;
 
+/// Background images omitted from the Windows picker. A substring alone
+/// must not opt them into interception when the process list changes.
+pub const WINDOWS_BACKGROUND_IMAGES: &[&str] = &[
+    "dwm.exe",
+    "sihost.exe",
+    "conhost.exe",
+    "taskhostw.exe",
+    "ctfmon.exe",
+    "dllhost.exe",
+    "runtimebroker.exe",
+    "backgroundtaskhost.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "smartscreen.exe",
+];
+
+/// One literal fragment. Only the Windows bridge may introduce ProxyBridge
+/// wildcard and list syntax, after validating both sides of the IPC boundary.
+pub fn valid_app_substring(text: &str) -> bool {
+    text.len() <= 259
+        && text.is_ascii()
+        && text.trim() == text
+        && text.bytes().any(|b| b.is_ascii_alphanumeric())
+        && !text.bytes().any(|b| b.is_ascii_control())
+        && !text.contains(['*', '?', '/', ';', ',', '|', '"', '<', '>'])
+        && !text.eq_ignore_ascii_case("exe")
+        && !text.eq_ignore_ascii_case(".exe")
+}
+
 /// One loopback port per supervised process, shared by both control protocols.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

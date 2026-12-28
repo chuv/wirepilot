@@ -154,6 +154,7 @@ export interface Cisco {
     configured: boolean
     importable: boolean
     running: boolean
+    conflict?: boolean
     error?: string | null
   }
 }

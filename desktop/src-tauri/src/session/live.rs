@@ -19,7 +19,7 @@ mod rules;
 use bundle::Bundle;
 pub use bundle::available;
 #[cfg(windows)]
-pub use bundle::{admin, conflict};
+pub use bundle::{admin, conflict, try_conflict};
 #[cfg(windows)]
 use firewall::Firewall;
 #[cfg(windows)]

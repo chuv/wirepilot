@@ -32,7 +32,7 @@ mod tests;
 pub(crate) use live::interception_available;
 pub use live::{Session, available, ping_node, probe_candidate};
 #[cfg(windows)]
-pub use live::{admin, conflict};
+pub use live::{admin, conflict, try_conflict};
 
 type Result<T> = std::result::Result<T, &'static str>;
 fn valid_port(port: u16) -> bool {

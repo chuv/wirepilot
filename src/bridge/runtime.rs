@@ -94,7 +94,7 @@ impl Session {
                 bridge.add_proxy(listener.port, Protocol::Udp)?;
             }
         }
-        bridge.add_rule(rules::SYSTEM, "*", "*", None, None)?;
+        bridge.add_rule(&rules::system_list(&plan.rules), "*", "*", None, None)?;
         bridge.add_rule("*", &routes.hosts(), "*", None, None)?;
         if rules::DESKTOP {
             let ports = rules::RESERVED_PORTS.map(|p| p.to_string()).join(";");
@@ -103,7 +103,7 @@ impl Session {
         let mut native_ids = BTreeMap::new();
         for rule in &plan.rules {
             let native_id = bridge.add_rule(
-                &rule.exe,
+                &rule.process_list(),
                 &rule.hosts(),
                 &rule.ports(),
                 rule.profile_port,

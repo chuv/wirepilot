@@ -58,6 +58,8 @@ struct Details {
     importable: bool,
     running: bool,
     error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict: Option<bool>,
 }
 
 impl Vpn {
@@ -72,7 +74,7 @@ impl Vpn {
         self.client.is_some()
     }
 
-    fn status(&mut self, dir: &Path) -> Result<Status> {
+    fn status(&mut self, dir: &Path, interceptor: Option<bool>) -> Result<Status> {
         let running = self.running();
         let legacy = system::cisco();
         // An unavailable or ambiguous native Cisco session must never hide
@@ -116,11 +118,12 @@ impl Vpn {
                 importable: access::importable(),
                 running,
                 error,
+                conflict: interceptor,
             },
         })
     }
 
-    fn set(&mut self, dir: &Path, enabled: bool) -> Result<()> {
+    fn set(&mut self, dir: &Path, enabled: bool, detail: &mut Option<u32>) -> Result<()> {
         self.error = None;
         if self.running() == enabled {
             return Ok(());
@@ -135,7 +138,7 @@ impl Vpn {
             return Err("oc_conflict");
         }
         let profile = access::load(dir)?;
-        let mut client = Client::spawn(&profile)?;
+        let mut client = Client::spawn(&profile, detail)?;
         let network = match ready(&mut client) {
             Ok(network) => network,
             Err(error) => {
@@ -220,8 +223,16 @@ fn directory(app: &AppHandle) -> Result<PathBuf> {
 
 pub(super) fn status(app: &AppHandle) -> Result<Status> {
     let state = app.state::<Desktop>();
+    // The conflict check also matches our own running bridge. Do not report
+    // it as an external program, or block the status poll on a busy session.
+    let interceptor = state
+        .core
+        .try_lock()
+        .ok()
+        .filter(|core| !core.intercepting())
+        .and_then(|_| session::try_conflict());
     let mut vpn = state.vpn.lock().map_err(|_| "oc_busy")?;
-    vpn.status(&directory(app)?)
+    vpn.status(&directory(app)?, interceptor)
 }
 
 async fn edit(
@@ -237,7 +248,7 @@ async fn edit(
         }
         action(&dir)?;
         vpn.error = None;
-        vpn.status(&dir)
+        vpn.status(&dir, None)
     })
     .await
 }
@@ -272,7 +283,18 @@ pub(super) async fn openconnect_set(app: AppHandle, enabled: bool) -> Result<Sta
         }
         let dir = directory(&app)?;
         let mut vpn = state.vpn.try_lock().map_err(|_| "oc_busy")?;
-        let result = vpn.set(&dir, enabled).and_then(|_| vpn.status(&dir));
+        // An external redirector can affect powershell.exe during preflight.
+        // Record its presence independently. It need not prevent a connection.
+        let interceptor = session::try_conflict();
+        if enabled && interceptor == Some(true) {
+            diagnostics::Entry::new("oc_preflight", started)
+                .outcome(Some("proxybridge_running"))
+                .write(&app);
+        }
+        let mut detail = None;
+        let result = vpn
+            .set(&dir, enabled, &mut detail)
+            .and_then(|_| vpn.status(&dir, interceptor));
         diagnostics::Entry::new(
             if enabled {
                 "oc_connect"
@@ -282,6 +304,7 @@ pub(super) async fn openconnect_set(app: AppHandle, enabled: bool) -> Result<Sta
             started,
         )
         .outcome(result.as_ref().err().copied())
+        .session(None, None, None, detail)
         .write(&app);
         result
     })

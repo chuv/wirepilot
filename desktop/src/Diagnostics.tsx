@@ -2,7 +2,7 @@ import { type Message, t, language } from './i18n.ts'
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Copy, Trash2 } from 'lucide-react'
-import { problem } from './usePilot'
+import { problem, vpnInterceptionWarning } from './usePilot'
 import './diagnostics.css'
 
 type EventRow = {
@@ -48,13 +48,16 @@ const operations: Record<string, Message> = {
   quit: 'Завершение сессии',
   cisco_connect: 'Подключение Cisco',
   cisco_disconnect: 'Отключение Cisco',
+  oc_preflight: 'Проверка перед запуском OpenConnect',
   oc_connect: 'Подключение OpenConnect',
   oc_disconnect: 'Отключение OpenConnect',
   edit_config: 'Изменение конфигурации',
   refresh: 'Обновление подписки',
   import_source: 'Импорт провайдера',
 }
-const transport: Record<string, Message> = {
+const logReasons: Record<string, Message> = {
+  // Old Windows logs can still contain the former substring resolution failure.
+  no_matches: 'При применении правила по подстроке не нашлось запущенных программ.',
   udp_owner: 'Не подтверждён владелец порта UDP',
   udp_open: 'Не удалось открыть UDP для текущего подключения',
   udp_drop: 'Пакет не отправлен при смене подключения или занятом сокете',
@@ -74,7 +77,11 @@ const transport: Record<string, Message> = {
 }
 function reason(row: EventRow) {
   if (row.status === 'ok') return t('Операция выполнена')
-  if (Object.hasOwn(transport, row.status)) return t(transport[row.status])
+  if (row.event === 'oc_preflight' && row.status === 'proxybridge_running') return t(vpnInterceptionWarning)
+  // Older Windows builds used oc_trust for any TLS handshake exception.
+  if (row.status === 'oc_trust' && row.detail == null)
+    return t('Проверка TLS на VPN-шлюзе не пройдена. Точная причина в журнале не указана.')
+  if (Object.hasOwn(logReasons, row.status)) return t(logReasons[row.status])
   return problem(row.status)
 }
 const causes: Record<number, string> = {
@@ -121,9 +128,14 @@ function describe(row: EventRow) {
     )
   const values = [Object.hasOwn(operations, row.event) ? t(operations[row.event]) : row.event]
   const engine = row.event === 'engine' || row.event === 'candidate_engine'
+  const openConnect = row.event.startsWith('oc_')
   if (
     row.status !== 'ok' &&
     (engine ||
+      openConnect ||
+      row.status.startsWith('oc_') ||
+      row.event === 'apply' ||
+      row.event === 'sync_rules' ||
       row.event === 'rebind' ||
       row.event === 'recover' ||
       row.event === 'held' ||
@@ -135,10 +147,17 @@ function describe(row: EventRow) {
   if (row.port != null) values.push(t('порт') + ' ' + row.port)
   if (row.count != null)
     values.push((engine ? t('ошибок с начала подключения') + ' ' : t('правил') + ' ') + row.count)
-  if (row.detail != null)
-    values.push(
-      row.detail >= 100 ? 'HTTP ' + row.detail : (causes[row.detail] ?? 'curl') + ' (' + row.detail + ')',
-    )
+  if (row.detail != null) {
+    if (openConnect) {
+      // Socket errors are decimal. HRESULT and Schannel failures have the high bit set.
+      const code = row.detail >= 0x80000000 ? '0x' + row.detail.toString(16).toUpperCase() : row.detail
+      values.push(t('Код Windows') + ' ' + code)
+    } else {
+      values.push(
+        row.detail >= 100 ? 'HTTP ' + row.detail : (causes[row.detail] ?? 'curl') + ' (' + row.detail + ')',
+      )
+    }
+  }
   values.push(row.elapsed + (' ' + t('мс')))
   return values.join(' · ')
 }

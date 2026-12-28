@@ -89,7 +89,40 @@ fn command(path: &Path, system: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-fn preflight(system: &Path, host: &str) -> Result<()> {
+// trust.ps1 uses small private exit codes for policy flags and generic
+// failures. Only actual Winsock codes and HRESULTs go into diagnostic detail.
+fn probe_result(exit: Option<i32>, detail: &mut Option<u32>) -> Result<()> {
+    use windows_sys::Win32::{Foundation::*, Networking::WinSock::*};
+
+    *detail = exit
+        .filter(|&n| (10000..12000).contains(&n) || (n as u32 >> 28) == 8)
+        .map(|n| n as u32);
+    let error = match exit {
+        Some(0) => return Ok(()),
+        Some(WSAHOST_NOT_FOUND | WSATRY_AGAIN | WSANO_RECOVERY | WSANO_DATA) => "oc_dns",
+        Some(4 | WSAETIMEDOUT) => "oc_gateway_timeout",
+        Some(5 | WSAECONNABORTED | WSAECONNRESET | WSAENETRESET) => "oc_reset",
+        Some(2 | 10000..=11999) => "oc_tcp",
+        Some(10 | CERT_E_REVOKED | CRYPT_E_REVOKED) => "oc_cert_revoked",
+        Some(11 | CERT_E_CN_NO_MATCH | SEC_E_WRONG_PRINCIPAL) => "oc_cert_name",
+        Some(12 | CERT_E_EXPIRED | SEC_E_CERT_EXPIRED) => "oc_cert_time",
+        Some(13 | CERT_E_UNTRUSTEDROOT | CERT_E_CHAINING | SEC_E_UNTRUSTED_ROOT) => "oc_cert_chain",
+        Some(
+            14
+            | CERT_E_REVOCATION_FAILURE
+            | CRYPT_E_NO_REVOCATION_CHECK
+            | CRYPT_E_REVOCATION_OFFLINE
+            | SEC_E_REVOCATION_OFFLINE_C,
+        ) => "oc_cert_revocation",
+        Some(15 | SEC_E_CERT_UNKNOWN) => "oc_trust",
+        Some(3) => "oc_tls",
+        _ if detail.is_some() => "oc_tls",
+        _ => FAILED,
+    };
+    Err(error)
+}
+
+fn preflight(system: &Path, host: &str, detail: &mut Option<u32>) -> Result<()> {
     let exe = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
     let mut probe = command(&exe, system)?
         .args([
@@ -109,20 +142,18 @@ fn preflight(system: &Path, host: &str) -> Result<()> {
     let start = Instant::now();
     while sent && start.elapsed() < Duration::from_secs(15) {
         match probe.try_wait() {
-            Ok(Some(exit)) => {
-                return match exit.code() {
-                    Some(0) => Ok(()),
-                    Some(2) => Err("oc_trust"),
-                    _ => Err(FAILED),
-                };
-            }
+            Ok(Some(exit)) => return probe_result(exit.code(), detail),
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(_) => break,
         }
     }
     let _ = probe.kill();
     let _ = probe.wait();
-    Err("oc_timeout")
+    Err(if sent && start.elapsed() >= Duration::from_secs(15) {
+        "oc_gateway_timeout"
+    } else {
+        FAILED
+    })
 }
 
 pub(super) struct Client {
@@ -131,12 +162,12 @@ pub(super) struct Client {
     _pinned: Vec<File>,
 }
 impl Client {
-    pub fn spawn(profile: &Profile) -> Result<Self> {
+    pub fn spawn(profile: &Profile, detail: &mut Option<u32>) -> Result<Self> {
         let dir = directory()?;
         let files = pin(&dir)?;
         let system = health::system_dir().map_err(|_| BAD)?;
         session::contain_children()?;
-        preflight(&system, &profile.host)?;
+        preflight(&system, &profile.host, detail)?;
         // After a crash Windows can still resolve the old alias even though
         // the adapter has disappeared. Never reopen or remove that adapter.
         let alias = format!(
@@ -226,6 +257,86 @@ fn cancel(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_failures_preserve_only_native_error_numbers() {
+        let mut detail = None;
+        for (code, token) in [
+            (10054, "oc_reset"),
+            (10060, "oc_gateway_timeout"),
+            (10061, "oc_tcp"),
+            (11001, "oc_dns"),
+            (0x80090326u32 as i32, "oc_tls"),
+            (0x80090325u32 as i32, "oc_cert_chain"),
+            (0x800B010Fu32 as i32, "oc_cert_name"),
+            (0x80092013u32 as i32, "oc_cert_revocation"),
+        ] {
+            assert_eq!(probe_result(Some(code), &mut detail), Err(token));
+            assert_eq!(detail, Some(code as u32));
+        }
+        for (code, token) in [
+            (1, FAILED),
+            (2, "oc_tcp"),
+            (3, "oc_tls"),
+            (4, "oc_gateway_timeout"),
+            (5, "oc_reset"),
+            (10, "oc_cert_revoked"),
+            (11, "oc_cert_name"),
+            (12, "oc_cert_time"),
+            (13, "oc_cert_chain"),
+            (14, "oc_cert_revocation"),
+            (15, "oc_trust"),
+            (99, FAILED),
+        ] {
+            assert_eq!(probe_result(Some(code), &mut detail), Err(token));
+            assert_eq!(detail, None);
+        }
+        assert_eq!(probe_result(None, &mut detail), Err(FAILED));
+        assert!(probe_result(Some(0), &mut detail).is_ok());
+        assert_eq!(detail, None);
+    }
+
+    #[test]
+    fn windows_power_shell_rejects_bad_policy_and_classifies_synthetic_failures() {
+        // Run only the classifier and the synchronous delegate. Never build
+        // a chain, read a real certificate, resolve a name or open a socket.
+        let (prefix, _) = include_str!("trust.ps1").split_once("$server =").unwrap();
+        let checks = r#"
+if (-not $validate.Invoke($null, $null, $null, 0)) { exit 21 }
+foreach ($errorFlags in 1..7) {
+    if ($validate.Invoke($null, $null, $null, $errorFlags)) { exit 22 }
+}
+$fault = [Exception]::new()
+if ((Get-ProbeFailure $fault $true) -ne 11) { exit 23 }
+$trust.policy = 4
+foreach ($test in @(
+    @('Revoked, OfflineRevocation', 10),
+    @('NotTimeValid', 12),
+    @('PartialChain, RevocationStatusUnknown', 13),
+    @('UntrustedRoot', 13),
+    @('OfflineRevocation, RevocationStatusUnknown', 14)
+)) {
+    $trust.flags = [int]([Security.Cryptography.X509Certificates.X509ChainStatusFlags]$test[0])
+    if ((Get-ProbeFailure $fault $true) -ne $test[1]) { exit 24 }
+}
+$trust.policy = 0
+if ((Get-ProbeFailure ([TimeoutException]::new()) $false) -ne 4) { exit 25 }
+if ((Get-ProbeFailure ([IO.EndOfStreamException]::new()) $true) -ne 5) { exit 26 }
+if ((Get-ProbeFailure ([Net.Sockets.SocketException]::new(11001)) $false) -ne 11001) { exit 27 }
+$fault = [IO.IOException]::new('synthetic', [Net.Sockets.SocketException]::new(10054))
+exit (Get-ProbeFailure $fault $true)
+"#;
+        let system = health::system_dir().unwrap();
+        let exe = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let exit = command(&exe, &system)
+            .unwrap()
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{prefix}\n{checks}"))
+            .status()
+            .unwrap();
+        assert_eq!(exit.code(), Some(10054));
+    }
+
     #[test]
     fn package_has_only_the_required_images() {
         let mut names = std::collections::BTreeSet::new();

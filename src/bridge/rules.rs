@@ -64,6 +64,8 @@ pub(super) enum Protocol {
 pub(super) struct Rule {
     pub id: u32,
     pub exe: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub contains: bool,
     pub action: Action,
     pub enabled: bool,
     pub host: Option<IpAddr>,
@@ -103,8 +105,41 @@ impl Rule {
         }
     }
 
+    fn matches_image(&self, path: &str) -> bool {
+        if self.contains {
+            let needle = self.exe.as_bytes();
+            return path
+                .as_bytes()
+                .windows(needle.len())
+                .any(|s| s.eq_ignore_ascii_case(needle));
+        }
+        matches_exe(&self.exe, path)
+    }
+
+    pub fn exact(&self) -> bool {
+        !self.contains && self.exe.contains('\\')
+    }
+
+    pub fn targets(&self, target: SocketAddr, protocol: Protocol) -> bool {
+        self.enabled
+            && self.protocol == protocol
+            && matches_port(self.port, target.port())
+            && self
+                .host
+                .map_or_else(|| target.is_ipv4(), |ip| ip == target.ip())
+    }
+
     pub fn overlaps(&self, other: &Self) -> bool {
-        (matches_exe(&self.exe, &other.exe) || matches_exe(&other.exe, &self.exe))
+        // An unknown parent folder could match a substring even when the
+        // basename does not. Only an exact path can disprove that overlap.
+        let overlap = if self.exact() {
+            other.matches_image(&self.exe)
+        } else if other.exact() {
+            self.matches_image(&other.exe)
+        } else {
+            self.contains || other.contains || self.exe.eq_ignore_ascii_case(&other.exe)
+        };
+        overlap
             && self.protocol == other.protocol
             && (matches_port(self.port, other.port) || matches_port(other.port, self.port))
             && match (self.host, other.host) {
@@ -118,6 +153,9 @@ impl Rule {
     // _stricmp. Never broaden a path to a basename or pass ambiguous input.
     fn valid_path(&self) -> bool {
         let path = &self.exe;
+        if self.contains {
+            return DESKTOP && self.port == 0 && wirepilot::valid_app_substring(path);
+        }
         if !(5..260).contains(&path.len())
             || !path.is_ascii()
             || path.bytes().any(|b| b.is_ascii_control())
@@ -145,8 +183,22 @@ impl Rule {
     }
 
     pub fn available(&self) -> bool {
-        (DESKTOP && (!self.enabled || !self.exe.contains('\\')))
-            || std::path::Path::new(&self.exe).is_file()
+        (DESKTOP && (!self.enabled || !self.exact())) || std::path::Path::new(&self.exe).is_file()
+    }
+
+    pub fn process_list(&self) -> String {
+        if !self.contains {
+            return self.exe.clone();
+        }
+        // ProxyBridgeCore 4.4.0 (pb_rules.c, match_process_pattern) only
+        // checks the full path if the pattern includes a separator. Otherwise
+        // cover both the filename and matches before a directory separator.
+        let needle = &self.exe;
+        if needle.contains('\\') {
+            format!("*{needle}*")
+        } else {
+            format!(r"*{needle}*;*{needle}*\*")
+        }
     }
 
     pub fn ports(&self) -> String {
@@ -202,21 +254,46 @@ pub(super) fn excluded(ip: Ipv4Addr) -> bool {
     FILTERS.iter().any(|&(prefix, mask)| value & mask == prefix)
 }
 
+// Preserve explicitly configured names/paths (including toggleable rows).
+// Everything else hidden from the picker stays in the built-in direct list.
+fn explicitly_selected(rules: &[Rule], name: &str) -> bool {
+    rules.iter().any(|r| {
+        !r.contains
+            && r.exe
+                .rsplit('\\')
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+    })
+}
+
+pub(super) fn system_list(rules: &[Rule]) -> String {
+    let mut list = SYSTEM.to_owned();
+    if DESKTOP && rules.iter().any(|r| r.contains) {
+        for name in wirepilot::WINDOWS_BACKGROUND_IMAGES {
+            if !explicitly_selected(rules, name) {
+                list.push(';');
+                list.push_str(name);
+            }
+        }
+    }
+    list
+}
+
 pub(super) fn protects(rules: &[Rule], exe: &str, target: SocketAddr, protocol: Protocol) -> bool {
-    if exempt(target.port()) {
+    let name = exe.rsplit('\\').next().unwrap_or(exe);
+    if exempt(target.port())
+        || SYSTEM.split(';').any(|s| s.eq_ignore_ascii_case(name))
+        || (DESKTOP
+            && wirepilot::WINDOWS_BACKGROUND_IMAGES
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(name))
+            && !explicitly_selected(rules, name))
+    {
         return false;
     }
     rules
         .iter()
-        .find(|rule| {
-            rule.enabled
-                && rule.protocol == protocol
-                && matches_port(rule.port, target.port())
-                && rule
-                    .host
-                    .map_or_else(|| target.is_ipv4(), |ip| ip == target.ip())
-                && matches_exe(&rule.exe, exe)
-        })
+        .find(|rule| rule.targets(target, protocol) && rule.matches_image(exe))
         .is_some_and(|rule| rule.action == Action::Proxy)
 }
 
@@ -272,6 +349,83 @@ mod tests {
             };
             assert!(!rule.valid_path());
         }
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn literal_fragment_tracks_new_images_and_honors_exclusions() {
+        let mut rule = Rule {
+            exe: "LateTool.exe".into(),
+            contains: true,
+            port: 0,
+            enabled: true,
+            ..sample()
+        };
+        assert_eq!(rule.process_list(), r"*LateTool.exe*;*LateTool.exe*\*");
+        assert!(rule.available());
+        let target = "198.17.255.9:443".parse().unwrap();
+        let direct = Rule {
+            id: 2,
+            contains: false,
+            exe: "other.exe".into(),
+            action: Action::Direct,
+            ..rule.clone()
+        };
+        assert!(rule.overlaps(&direct) && direct.overlaps(&rule));
+        let rows = [direct.clone(), rule.clone()];
+        for path in [
+            r"C:\a\latetool.exe",
+            r"D:\b\myLateTool.exe",
+            r"C:\LateTool.exe\data\cli.exe",
+        ] {
+            assert!(protects(&rows, path, target));
+        }
+        assert!(!protects(&rows, r"C:\LateTool.exe\other.exe", target));
+        assert!(!protects(&rows, r"C:\LateTool.exe\openconnect.exe", target));
+        assert!(!protects(&rows, r"C:\a\Control.exe", target));
+        rule.exe = r"\Vendor\Tool".into();
+        assert_eq!(rule.process_list(), r"*\Vendor\Tool*");
+        assert!(rule.available());
+        assert!(rule.matches_image(r"D:\Vendor\Tools\client.exe"));
+        assert!(!rule.matches_image(r"C:\OtherVendor\Tools\client.exe"));
+        assert!(!rule.overlaps(&sample()));
+        for bad in [
+            "", " EXE", ".exe", "eXe", "*", "x*", "a;*", "x,y", "\0x", "x?",
+        ] {
+            rule.exe = bad.into();
+            assert!(validate(std::slice::from_ref(&rule)).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn broad_substrings_leave_background_images_direct_by_default() {
+        let host = Rule {
+            exe: "host".into(),
+            contains: true,
+            port: 0,
+            enabled: true,
+            ..sample()
+        };
+        let path = r"C:\Windows\SearchHost.exe";
+        let target = "198.17.255.9:443".parse().unwrap();
+        let rules = std::slice::from_ref(&host);
+        assert!(system_list(rules).split(';').any(|s| s == "searchhost.exe"));
+        assert!(!protects(rules, path, target));
+        assert!(protects(rules, r"C:\Demo\Host.exe", target));
+        let explicit = Rule {
+            id: 2,
+            exe: path.into(),
+            contains: false,
+            ..host.clone()
+        };
+        let rules = [explicit, host];
+        assert!(
+            !system_list(&rules)
+                .split(';')
+                .any(|s| s == "searchhost.exe")
+        );
+        assert!(protects(&rules, path, target));
     }
 
     #[test]

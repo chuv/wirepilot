@@ -3261,6 +3261,110 @@ test('a running OpenConnect without a confirmed adapter can stop and a failed st
   assert.equal((await calls()).filter((c) => c.op === 'openconnect_set').length, 2)
 })
 
+test('closing a startup interceptor before VPN recovery restores the held rules once', async (t) => {
+  for (const manual of [true, false]) {
+    const { page, toggle, dialog, calls, activate } = await desktopWindow(t, {
+      ...withOpenConnect,
+      conflict: true,
+      vpn: { ...withOpenConnect.vpn, conflict: true },
+      vpnFailure: 'oc_reset',
+      plan: { autoConnect: true },
+    })
+    await activate()
+    await page
+      .locator('.notice')
+      .filter({ hasText: /оборвалось.*ProxyBridge/ })
+      .waitFor()
+    assert.ok(!(await calls()).some((c) => c.op === 'apply'))
+    if (manual) await toggle('Туннель OpenConnect').click()
+    await page.evaluate((manual) => {
+      window.conflict = false
+      window.vpn.conflict = false
+      window.vpnFailure = null
+      if (!manual) window.vpn.running = true
+    }, manual)
+    if (manual) await dialog.getByRole('button', { name: 'Подключить', exact: true }).click()
+    else await pollVpn(page)
+    await page.waitForFunction(() => window.calls.some((c) => c.op === 'apply'))
+    await pollVpn(page)
+    assert.equal((await calls()).filter((c) => c.op === 'apply').length, 1)
+    assert.equal((await calls()).filter((c) => c.op === 'openconnect_set').length, manual ? 2 : 1)
+  }
+})
+
+test('a competing interceptor warns before OpenConnect without blocking a retry', async (t) => {
+  const { page, button, toggle, dialog, calls } = await desktopWindow(t, {
+    ...withOpenConnect,
+    vpn: { ...withOpenConnect.vpn, conflict: true },
+    plan: { autoConnect: false },
+    vpnFailure: 'oc_reset',
+  })
+  await button('Рабочий VPN').click()
+  const warning = page.locator('.corporate .warn').filter({ hasText: /ProxyBridge/ })
+  await warning.waitFor()
+  assert.match(await warning.innerText(), /powershell\.exe.*openconnect\.exe/)
+  await toggle('Туннель OpenConnect').click()
+  await dialog.getByText(/ProxyBridge/).waitFor()
+  const connect = dialog.getByRole('button', { name: 'Подключить', exact: true })
+  await connect.click()
+  const error = dialog.getByRole('alert')
+  await error.filter({ hasText: /оборвалось/ }).waitFor()
+  assert.doesNotMatch(await error.innerText(), /сертификат/)
+  await page.evaluate(() => {
+    window.vpn.conflict = false
+    window.vpnFailure = null
+  })
+  await pollVpn(page)
+  await warning.waitFor({ state: 'hidden' })
+  assert.equal(await dialog.getByText(/ProxyBridge/).count(), 0)
+  await connect.click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.ok(await toggle('Туннель OpenConnect').isChecked())
+  assert.equal((await calls()).filter((c) => c.op === 'openconnect_set').length, 2)
+})
+
+test('OpenConnect diagnostics explain TLS, DNS and socket failures in both languages', async (t) => {
+  const diagnostics = [
+    { event: 'oc_preflight', status: 'proxybridge_running' },
+    { status: 'oc_reset', detail: 10054 },
+    { status: 'oc_dns', detail: 11001 },
+    { status: 'oc_tls', detail: 0x80090326 },
+    { status: 'oc_cert_name' },
+    { status: 'oc_cert_revoked' },
+    { status: 'oc_cert_revocation' },
+    { event: 'probe', status: 'probe_timeout', detail: 28 },
+    { event: 'apply', status: 'no_matches' },
+    { status: 'oc_trust' },
+  ].map((row, i) => ({ at: 1000 * i, elapsed: 50, event: 'oc_connect', ...row }))
+  const { page, button } = await desktopWindow(t, { ...withOpenConnect, diagnostics })
+  await button('Журнал').click()
+  await button('События').click()
+  const rows = page.locator('.diagnostic-lines > div')
+  await rows.first().waitFor()
+  const lines = await rows.allTextContents()
+  assert.match(lines[0], /ProxyBridge.*powershell\.exe/)
+  assert.match(lines[1], /оборвалось.*Код Windows 10054/)
+  assert.match(lines[2], /DNS.*Код Windows 11001/)
+  assert.match(lines[3], /TLS.*Код Windows 0x80090326/)
+  assert.doesNotMatch(lines.slice(0, 4).join(' '), /сертификат|HTTP|curl/)
+  assert.match(lines[4], /не совпадает/)
+  assert.match(lines[5], /отозван/)
+  assert.match(lines[6], /проверить, отозван ли/)
+  assert.match(lines[7], /Тайм-аут \(28\)/)
+  assert.match(lines[8], /не нашлось запущенных программ/)
+  assert.match(lines[9], /Точная причина в журнале не указана/)
+  await button('Настройки').click()
+  await page.locator('#language').selectOption('en')
+  await button('Log').click()
+  await button('Events').click()
+  await rows.first().waitFor()
+  const english = await rows.allTextContents()
+  assert.match(english[1], /dropped.*Windows code 10054/)
+  assert.match(english[3], /TLS.*0x80090326/)
+  assert.match(english[5], /revoked/)
+  assert.doesNotMatch(english.join(' '), /[а-яё]/i)
+})
+
 test('a lost OpenConnect route allows a confirmed release without quitting the proxy or redialing', async (t) => {
   const { page, button, toggle, activate, calls, state } = await desktopWindow(t, {
     ciscoConnected: false,
@@ -3408,6 +3512,10 @@ test('substring matches path, reveals all matches, observes earlier rules and to
   await button('Приложения').click()
   await button('Добавить приложение').click()
   await button('Подстрока').click()
+  await dialog.getByLabel('Подстрока', { exact: true }).fill('late-tool.exe')
+  await dialog.getByText('Совпадений сейчас · 0').waitFor()
+  await dialog.getByText('Правило сработает и для программ, запущенных позже.').waitFor()
+  assert.equal(await button('Добавить правило').isEnabled(), true)
   await dialog.getByLabel('Подстрока', { exact: true }).fill('\\Discord\\')
   await dialog.getByText('Совпадений сейчас · 2').waitFor()
   await dialog.getByLabel('Выход').selectOption('proxy')

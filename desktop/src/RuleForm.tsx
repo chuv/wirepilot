@@ -137,7 +137,7 @@ export function RuleForm({
   const count = selected.length + (item ? 0 : 1)
   const over = c.rules.length + count > 64
   const valid = ruleError(draft, c.rules, p.mode, p.mac)
-  const preview = pattern && !valid ? rows.filter((a) => matches(draft, a.path)) : []
+  const preview = pattern && !valid ? rows.filter((a) => a.instances > 0 && matches(draft, a.path)) : []
   const shadow =
     path && !pattern
       ? firstRule(c.rules.slice(0, item ? c.rules.indexOf(item) : c.rules.length), path, protocol ?? 'both')
@@ -386,6 +386,9 @@ export function RuleForm({
                         ? t('Совпадут все файлы с таким именем.')
                         : t('Проверяется весь путь, включая имя файла.')}
                     </small>
+                    {match === 'contains' && (
+                      <small>{t('Правило сработает и для программ, запущенных позже.')}</small>
+                    )}
                     {path.trim() &&
                       (valid ? (
                         <small className="warn">{valid}</small>
@@ -478,11 +481,6 @@ export function RuleForm({
                   ? t('Перехват обновится при сохранении.')
                   : t('Правило применится автоматически, когда будет доступен перехват.')}{' '}
                 {t('Для новых соединений по IPv4, кроме DNS и локальных адресов.')}
-              </small>
-            )}
-            {match === 'contains' && (
-              <small>
-                {t('Учитываются только запущенные совпадения. Для новых программ примени правила заново.')}
               </small>
             )}
           </>

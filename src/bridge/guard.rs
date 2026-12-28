@@ -289,8 +289,10 @@ impl Policy {
             && !matches!(dst.ip(), IpAddr::V4(ip) if rules::excluded(ip) || self.routes.contains(ip))
             && self.current.iter().chain(&self.pending).any(|rule| {
                 rule.action == Action::Proxy
-                    && (rule.port == dst.port() || (rules::DESKTOP && rule.port == 0))
-                    && self.protects(&rule.exe, dst, protocol)
+                    && rule.targets(dst, protocol)
+                    // A fragment or a filename cannot stand in for the
+                    // full owner path. Check precedence after owner lookup.
+                    && (!rule.exact() || self.protects(&rule.exe, dst, protocol))
             })
     }
 }
@@ -578,6 +580,7 @@ mod tests {
         let rule = Rule {
             id: 1,
             exe: r"C:\apps\voice.exe".into(),
+            contains: false,
             port: 3478,
             profile_port: Some(2316),
             host: Some("198.17.255.9".parse().unwrap()),
@@ -610,6 +613,7 @@ mod tests {
         let make = |action: Action, enabled| Rule {
             id: 1,
             exe: r"C:\test.exe".into(),
+            contains: false,
             port: 443,
             profile_port: None,
             host: None,
@@ -639,10 +643,30 @@ mod tests {
     }
     #[cfg(feature = "desktop")]
     #[test]
+    fn earlier_direct_basename_does_not_hide_directory_matches() {
+        let current = serde_json::from_value(serde_json::json!([
+            {"id":1,"exe":"demo.exe","action":"direct","enabled":true,"port":0},
+            {"id":2,"exe":"demo.exe","contains":true,"action":"proxy","enabled":true,"port":0}
+        ]))
+        .unwrap();
+        let p = Policy {
+            current,
+            ..Default::default()
+        };
+        let target = "198.17.255.9:443".parse().unwrap();
+        assert!(p.relevant(target, Protocol::Tcp));
+        assert!(!p.protects(r"C:\demo.exe", target, Protocol::Tcp));
+        assert!(p.protects(r"C:\demo.exe\client.exe", target, Protocol::Tcp));
+        assert!(!p.relevant(target, Protocol::Udp));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
     fn public_udp_guard_keeps_name_and_reserved_exceptions() {
         let rule = Rule {
             id: 1,
             exe: "media.exe".into(),
+            contains: false,
             action: Action::Proxy,
             enabled: true,
             protocol: Protocol::Udp,

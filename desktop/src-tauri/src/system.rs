@@ -119,6 +119,7 @@ mod windows {
             if !std::path::Path::new(&path).is_absolute()
                 || !key.ends_with(".exe")
                 || key.len() <= 4
+                || wirepilot::WINDOWS_BACKGROUND_IMAGES.contains(&key.as_str())
                 || matches!(
                     key.as_str(),
                     "wirepilot.exe"
@@ -138,18 +139,6 @@ mod windows {
                         | "lsass.exe"
                         | "services.exe"
                         | "svchost.exe"
-                        | "dwm.exe"
-                        | "sihost.exe"
-                        | "conhost.exe"
-                        | "taskhostw.exe"
-                        | "ctfmon.exe"
-                        | "dllhost.exe"
-                        | "runtimebroker.exe"
-                        | "backgroundtaskhost.exe"
-                        | "shellexperiencehost.exe"
-                        | "startmenuexperiencehost.exe"
-                        | "searchhost.exe"
-                        | "smartscreen.exe"
                 )
             {
                 return None;

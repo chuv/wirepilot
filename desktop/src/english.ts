@@ -137,10 +137,16 @@ export const english = {
   'Подключение Cisco': 'Connect Cisco',
   'Отключение Cisco': 'Disconnect Cisco',
   'Подключение OpenConnect': 'Connect OpenConnect',
+  'Проверка перед запуском OpenConnect': 'OpenConnect preflight check',
+  'Проверка TLS на VPN-шлюзе не пройдена. Точная причина в журнале не указана.':
+    'The VPN gateway TLS check failed. The log doesn’t specify the cause.',
+  'Код Windows': 'Windows code',
   'Отключение OpenConnect': 'Disconnect OpenConnect',
   'Изменение конфигурации': 'Edit configuration',
   'Обновление подписки': 'Refresh subscription',
   'Импорт провайдера': 'Import provider',
+  'При применении правила по подстроке не нашлось запущенных программ.':
+    'No running applications matched the substring when the rule was applied.',
   'Не подтверждён владелец порта UDP': 'Couldn’t verify which process owns the UDP port',
   'Не удалось открыть UDP для текущего подключения': 'Couldn’t open UDP for the current connection',
   'Пакет не отправлен при смене подключения или занятом сокете':
@@ -294,8 +300,8 @@ export const english = {
     'WirePilot temporarily adds firewall rules for the relay on TCP port 34010 and UDP port 34011. Interception excludes DNS, local addresses and IPv6.',
   'Перехват запускается после проверки сервера и останавливается, когда выключено последнее правило «Через прокси». После остановки перехвата программы снова смогут подключаться напрямую.':
     'Interception starts after the server passes its check and stops when you disable the last “Through proxy” rule. Apps can then connect directly again.',
-  'Для подстрок учитываются только запущенные сейчас приложения. Если состав изменится, примени правила заново.':
-    'Substring rules apply only to apps running now. Apply the rules again if the list of running apps changes.',
+  'Правила по подстроке действуют и после перезапуска программ.':
+    'Substring rules stay active when you restart an app.',
   'Перед включением закрой другой перехватчик, только если это не прервёт нужные соединения.':
     'Close the other interceptor first, but only if doing so won’t interrupt connections you need.',
   'Рабочий VPN': 'Work VPN',
@@ -832,8 +838,7 @@ export const english = {
     'This rule will apply automatically when interception is available.',
   'Для новых соединений по IPv4, кроме DNS и локальных адресов.':
     'For new IPv4 connections, excluding DNS and local addresses.',
-  'Учитываются только запущенные совпадения. Для новых программ примени правила заново.':
-    'Only running matches count. Reapply the rules for new programs.',
+  'Правило сработает и для программ, запущенных позже.': 'The rule also applies to apps you start later.',
   'Удалить правило': 'Delete rule',
   'Добавить правила ·': 'Add rules ·',
   Пользователь: 'User',
@@ -1087,8 +1092,6 @@ export const english = {
   'Сервер недоступен. Обнови подписку или повтори импорт провайдера.':
     'Server unavailable. Refresh the subscription or import the provider again.',
   'Выбери другого провайдера или поставь этого на паузу.': 'Choose another provider or pause this one.',
-  'Нет запущенных программ для правила по подстроке. Запусти приложение и повтори попытку.':
-    'No running application matches this substring. Start the application and try again.',
   'Включи хотя бы одно правило «Через прокси».': 'Enable at least one Through proxy rule.',
   'Для перехвата выбери путь или имя EXE из символов ASCII.':
     'Interception requires an EXE name or path with ASCII characters only.',
@@ -1282,8 +1285,8 @@ export const english = {
     'The protection filter stopped. Traffic may go directly.',
   'Защитный фильтр не запустился. Возможен прямой выход.':
     'The protection filter failed to start. Traffic may go directly.',
-  'После выбора EXE и протоколов получится больше 128 правил. Сузь подстроку или сократи список.':
-    'The selected executables and protocols would create more than 128 rules. Use a more specific substring or shorten the list.',
+  'Превышен лимит в 128 правил. TCP и UDP учитываются отдельно. Сократи список.':
+    'The 128-rule limit was exceeded. TCP and UDP count separately. Shorten the list.',
   'Ответ ядра отличается от плана. Проверь состояние подключения и правил.':
     'The core response differs from the plan. Check the connection and rule status.',
   'Новые правила не применены. Восстановлены предыдущие правила.':
@@ -1328,6 +1331,26 @@ export const english = {
   'Дождись завершения операции OpenConnect.': 'Wait for the OpenConnect operation to finish.',
   'Другой VPN уже подключён или имя сетевого адаптера занято. Проверь активные подключения.':
     'Another VPN is connected or the network adapter name is in use. Check your active connections.',
+  'ProxyBridge или другой перехватчик может помешать подключению к VPN. Проверь правила для powershell.exe и openconnect.exe.':
+    'ProxyBridge or another interception app may interfere with the VPN connection. Check the rules for powershell.exe and openconnect.exe.',
+  'DNS не смог определить адрес VPN-шлюза. Проверь имя шлюза и настройки DNS.':
+    'DNS couldn’t resolve the VPN gateway address. Check the gateway name and DNS settings.',
+  'Не удалось установить TCP-соединение с VPN-шлюзом на порту 443.':
+    'Couldn’t open a TCP connection to the VPN gateway on port 443.',
+  'Соединение с VPN-шлюзом оборвалось.': 'The connection to the VPN gateway dropped.',
+  'Истекло время ожидания при проверке VPN-шлюза.': 'The VPN gateway check timed out.',
+  'Не удалось установить защищённое соединение с VPN-шлюзом. Ошибка согласования TLS.':
+    'Couldn’t establish a secure connection to the VPN gateway. The TLS handshake failed.',
+  'Имя VPN-шлюза не совпадает с именем в его сертификате. Проверь адрес шлюза.':
+    'The VPN gateway name doesn’t match its certificate. Check the gateway address.',
+  'Сертификат в цепочке VPN-шлюза просрочен или ещё не действует. Проверь часы компьютера.':
+    'A certificate in the VPN gateway chain has expired or isn’t valid yet. Check your system clock.',
+  'Проверка цепочки сертификатов VPN-шлюза не пройдена. Обратись к администратору VPN.':
+    'The VPN gateway certificate chain failed validation. Contact your VPN administrator.',
+  'Сертификат в цепочке VPN-шлюза отозван. Обратись к администратору VPN.':
+    'A certificate in the VPN gateway chain has been revoked. Contact your VPN administrator.',
+  'Не удалось проверить, отозван ли сертификат VPN-шлюза. Проверь доступ к сети.':
+    'Couldn’t check the VPN gateway certificate for revocation. Check your network connection.',
   'Не удалось подтвердить сертификат шлюза. Проверь имя шлюза, системное время и цепочку доверия.':
     'Couldn’t verify the gateway certificate. Check the gateway name, system clock and certificate chain.',
   'Не удалось подключиться через OpenConnect. Проверь доступ к шлюзу, группу и сертификат.':

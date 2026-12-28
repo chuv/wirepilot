@@ -1,5 +1,5 @@
-//! The UI has one row per application. The relay has one per path and
-//! protocol. Only return the logical order after confirming every member.
+//! Each logical selector stays installed for the lifetime of the plan.
+//! The relay needs one row per protocol, independently of running processes.
 use super::*;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Default)]
@@ -86,14 +86,6 @@ impl Plan {
         {
             return Err("no_rules");
         }
-        let apps = if inputs
-            .iter()
-            .any(|i| i.selector == Selector::Contains && i.enabled)
-        {
-            crate::system::applications()?
-        } else {
-            vec![]
-        };
         let mut groups = Vec::<Group>::new();
         let mut rules = Vec::new();
         let mut udp = false;
@@ -106,50 +98,37 @@ impl Plan {
             {
                 return Err("invalid_rule");
             }
-            let paths = match row.selector {
-                Selector::Name | Selector::Exact => vec![row.path],
-                Selector::Contains => {
-                    let needle = row.path.to_lowercase();
-                    if !needle.chars().any(char::is_alphanumeric)
-                        || needle.contains(['*', '?', '/', ';', ',', '|', '"'])
-                        || matches!(needle.as_str(), "exe" | ".exe")
-                    {
-                        return Err("invalid_rule");
-                    }
-                    let matches: Vec<String> = apps
-                        .iter()
-                        .filter(|a| a.instances > 0 && a.path.to_lowercase().contains(&needle))
-                        .map(|a| a.path.clone())
-                        .collect();
-                    if matches.is_empty() && row.enabled {
-                        return Err("no_matches");
-                    }
-                    matches
+            let contains = row.selector == Selector::Contains;
+            if contains {
+                if !row.path.is_ascii() {
+                    return Err("unsupported_path");
                 }
-            };
+                if !wirepilot::valid_app_substring(&row.path) {
+                    return Err("invalid_rule");
+                }
+            } else {
+                validate(&row.path, row.selector == Selector::Exact, row.enabled)?;
+            }
             let proxy = row.target == Target::Proxy;
             let mut members = vec![];
-            for path in paths {
-                validate(&path, row.selector != Selector::Name, row.enabled)?;
-                for transport in ["tcp", "udp"] {
-                    if transport == "udp" {
-                        if row.protocol == Transport::Tcp {
-                            continue;
-                        }
-                        udp |= proxy;
+            for transport in ["tcp", "udp"] {
+                if transport == "udp" {
+                    if row.protocol == Transport::Tcp {
+                        continue;
                     }
-                    if rules.len() >= 128 {
-                        return Err("too_many_rules");
-                    }
-                    let id = rules.len() as u32 + 1;
-                    let mut r = json!({"id":id,"exe":path,"port":0,"protocol":transport,
-                        "enabled":row.enabled,"action":if proxy {"proxy"}else{"direct"}});
-                    if proxy {
-                        r["profile_port"] = json!(listener.port)
-                    }
-                    members.push(id);
-                    rules.push(r);
+                    udp |= proxy;
                 }
+                let id = rules.len() as u32 + 1;
+                let mut r = json!({"id":id,"exe":row.path,"port":0,"protocol":transport,
+                    "enabled":row.enabled,"action":if proxy {"proxy"}else{"direct"}});
+                if contains {
+                    r["contains"] = json!(true);
+                }
+                if proxy {
+                    r["profile_port"] = json!(listener.port)
+                }
+                members.push(id);
+                rules.push(r);
             }
             groups.push(Group {
                 state: RuleStatus {
@@ -200,9 +179,6 @@ impl Plan {
     pub(super) fn toggle(&mut self, id: u32, enabled: bool) -> Result<Vec<Value>> {
         let i = self.index(id)?;
         let group = &mut self.groups[i];
-        if group.members.is_empty() {
-            return Err("no_matches");
-        }
         group.state.enabled = enabled;
         Ok(group
             .members
@@ -280,6 +256,49 @@ mod tests {
         partial.rules[0].enabled = true;
         assert!(plan.verify(&mut partial).is_err());
     }
+    #[test]
+    fn late_apps_keep_their_slots_even_when_disabled_or_not_running() {
+        let inputs = serde_json::from_value(json!([
+            {"id":1,"path":"control.exe","match":"name","enabled":true,"target":"direct"},
+            {"id":2,"path":"late-tool.exe","match":"contains","enabled":true,"target":"proxy"},
+            {"id":3,"path":r"\Dormant\","match":"contains","enabled":false,"target":"proxy","protocol":"tcp"}
+        ])).unwrap();
+        let (mut plan, start, udp) = Plan::build(inputs, Listener { port: 2316, pid: 8 }).unwrap();
+        assert!(udp);
+        let rows = start["rules"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert!(rows[0].get("contains").is_none());
+        for r in &rows[2..4] {
+            assert_eq!(r["exe"], "late-tool.exe");
+            assert_eq!(r["contains"], true);
+            assert_eq!(r["profile_port"], 2316);
+        }
+        assert_eq!(rows[2]["protocol"], "tcp");
+        assert_eq!(rows[3]["protocol"], "udp");
+        assert_eq!(rows[4]["exe"], r"\Dormant\");
+        assert_eq!(rows[4]["enabled"], false);
+        assert_eq!(
+            plan.toggle(3, true).unwrap(),
+            [json!({"op":"toggle","id":5,"enabled":true})]
+        );
+        assert_eq!(plan.toggle(2, false).unwrap().len(), 2);
+        assert_eq!(plan.reorder(2, 1).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn substring_cannot_inject_native_patterns_or_lists() {
+        for path in ["*", "a?", "a,b", "a;b", "A|B", "a\nb", ".EXE", "exe", r"\\"] {
+            let rows = serde_json::from_value(json!([
+                {"id":1,"path":path,"match":"contains","enabled":true,"target":"proxy"}
+            ]))
+            .unwrap();
+            assert_eq!(
+                Plan::build(rows, Listener { port: 2316, pid: 8 }).err(),
+                Some("invalid_rule")
+            );
+        }
+    }
+
     #[test]
     fn user_input_cannot_smuggle_another_selector() {
         for bad in [

@@ -402,6 +402,11 @@ function VpnPanel({ p, go, open, page }: View) {
           )}
         </small>
       )}
+      {p.vpnWarning && !p.startupProblem && (
+        <small className="cisco-lock warn" role="status">
+          {p.vpnWarning}
+        </small>
+      )}
       {!home && oc && state?.installed && p.vpnActive && (
         <small className="cisco-lock">{t('Для смены клиента отключи текущий VPN.')}</small>
       )}
@@ -926,7 +931,8 @@ function Dialogs({
               : !dialog.enabled
                 ? t('Рабочие ресурсы могут стать недоступны. Локальный прокси продолжит работу.')
                 : dialog.client === 'openconnect'
-                  ? t('WirePilot запустит OpenConnect с сохранёнными настройками и сертификатом') +
+                  ? (p.vpnWarning ? p.vpnWarning + ' ' : '') +
+                    t('WirePilot запустит OpenConnect с сохранёнными настройками и сертификатом') +
                     ' ' +
                     (p.mac ? t('из Связки ключей') : t('из хранилища Windows')) +
                     t('. Изменятся рабочие маршруты и DNS. При выходе из WirePilot туннель закроется.')
@@ -1083,7 +1089,9 @@ function Shell({ env, mode }: { env: Environment; mode: Mode }) {
             <div className="notice warning" role="alert">
               <span>
                 {p.startupProblem}
-                {p.interceptionEnabled &&
+                {p.vpnWarning && ' ' + p.vpnWarning}
+                {!p.vpnWarning &&
+                  p.interceptionEnabled &&
                   p.bridge === 'off' &&
                   ' ' +
                     t(

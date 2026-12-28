@@ -315,19 +315,19 @@ fn public_key_pin(mut leaf: &[u8]) -> Result<String> {
     Ok(format!("pin-sha256:{}", STANDARD.encode(hash)))
 }
 
-// Keep the public result stable. The diagnostic callback sees only
-// fixed diagnostics, never the numerical error, URL, response or identity.
+// Only fixed categories cross into the user-visible log. Keep transport
+// failures separate from trust and client identity failures.
 fn checked(n: i32, capacity: usize, report: Report) -> Result<usize> {
     let (stage, detail, code) = match n {
         n if n > 0 && n as usize <= capacity => return Ok(n as usize),
         -2 => ("tls", "trust", TRUST),
         -3 => ("client", "not_used", "oc_certificate"),
         -4 => ("http", "challenge", INTERACTION),
-        -5 => ("transport", "timeout", "oc_timeout"),
-        -6 => ("transport", "dns", FAILED),
-        -7 => ("transport", "connect", FAILED),
-        -8 => ("transport", "connection_lost", FAILED),
-        -9 => ("tls", "handshake", FAILED),
+        -5 => ("transport", "timeout", "oc_gateway_timeout"),
+        -6 => ("transport", "dns", "oc_dns"),
+        -7 => ("transport", "connect", "oc_tcp"),
+        -8 => ("transport", "connection_lost", "oc_reset"),
+        -9 => ("tls", "handshake", "oc_tls"),
         -10 => ("tls", "client_rejected", "oc_certificate"),
         -11 => ("tls", "client_required", "oc_certificate"),
         -12 => ("tls", "client_before_trust", "oc_certificate"),
@@ -343,6 +343,7 @@ fn checked(n: i32, capacity: usize, report: Report) -> Result<usize> {
         -22 => ("http", "unexpected_status", FAILED),
         -23 => ("http", "invalid_response", FAILED),
         -24 => ("transport", "cancelled", FAILED),
+        -25 => ("tls", "certificate_time", "oc_cert_time"),
         -400 => ("http", "bad_request", FAILED),
         -401 => ("http", "unauthorized", FAILED),
         -403 => ("http", "forbidden", FAILED),
@@ -622,6 +623,17 @@ mod tests {
     #[test]
     fn diagnostic_codes_are_projected_before_the_test_callback() {
         assert_eq!(checked(2, 2, |_, _| panic!()), Ok(2));
+        for (code, status) in [
+            (-2, TRUST),
+            (-5, "oc_gateway_timeout"),
+            (-6, "oc_dns"),
+            (-7, "oc_tcp"),
+            (-8, "oc_reset"),
+            (-9, "oc_tls"),
+            (-25, "oc_cert_time"),
+        ] {
+            assert_eq!(checked(code, 0, |_, _| {}), Err(status));
+        }
         assert_eq!(
             checked(-10, 0, |stage, detail| {
                 assert_eq!((stage, detail), ("tls", "client_rejected"))

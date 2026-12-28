@@ -72,7 +72,6 @@ const messages: Record<string, Message> = {
     'Файлы подключения не соответствуют этой версии WirePilot. Распакуй весь архив в новую папку.',
   missing_source: 'Сервер недоступен. Обнови подписку или повтори импорт провайдера.',
   active_source: 'Выбери другого провайдера или поставь этого на паузу.',
-  no_matches: 'Нет запущенных программ для правила по подстроке. Запусти приложение и повтори попытку.',
   no_proxy_rules: 'Включи хотя бы одно правило «Через прокси».',
   unsupported_path: 'Для перехвата выбери путь или имя EXE из символов ASCII.',
   bridge_unavailable: 'Перехватчик не отвечает. Состояние правил неизвестно.',
@@ -194,8 +193,7 @@ const messages: Record<string, Message> = {
   worker_offline: 'Процесс перехвата остановился.',
   guard_offline: 'Фильтр защиты остановлен. Возможен прямой выход.',
   guard_open_failed: 'Защитный фильтр не запустился. Возможен прямой выход.',
-  too_many_rules:
-    'После выбора EXE и протоколов получится больше 128 правил. Сузь подстроку или сократи список.',
+  too_many_rules: 'Превышен лимит в 128 правил. TCP и UDP учитываются отдельно. Сократи список.',
   no_rules: 'Включи хотя бы одно правило «Через прокси».',
   mismatch: 'Ответ ядра отличается от плана. Проверь состояние подключения и правил.',
   rules_rolled_back: 'Новые правила не применены. Восстановлены предыдущие правила.',
@@ -228,6 +226,16 @@ const messages: Record<string, Message> = {
     'Не удалось проверить компоненты OpenConnect. Распакуй весь комплект WirePilot в новую папку.',
   oc_busy: 'Дождись завершения операции OpenConnect.',
   oc_conflict: 'Другой VPN уже подключён или имя сетевого адаптера занято. Проверь активные подключения.',
+  oc_dns: 'DNS не смог определить адрес VPN-шлюза. Проверь имя шлюза и настройки DNS.',
+  oc_tcp: 'Не удалось установить TCP-соединение с VPN-шлюзом на порту 443.',
+  oc_reset: 'Соединение с VPN-шлюзом оборвалось.',
+  oc_gateway_timeout: 'Истекло время ожидания при проверке VPN-шлюза.',
+  oc_tls: 'Не удалось установить защищённое соединение с VPN-шлюзом. Ошибка согласования TLS.',
+  oc_cert_name: 'Имя VPN-шлюза не совпадает с именем в его сертификате. Проверь адрес шлюза.',
+  oc_cert_time: 'Сертификат в цепочке VPN-шлюза просрочен или ещё не действует. Проверь часы компьютера.',
+  oc_cert_chain: 'Проверка цепочки сертификатов VPN-шлюза не пройдена. Обратись к администратору VPN.',
+  oc_cert_revoked: 'Сертификат в цепочке VPN-шлюза отозван. Обратись к администратору VPN.',
+  oc_cert_revocation: 'Не удалось проверить, отозван ли сертификат VPN-шлюза. Проверь доступ к сети.',
   oc_trust: 'Не удалось подтвердить сертификат шлюза. Проверь имя шлюза, системное время и цепочку доверия.',
   oc_failed: 'Не удалось подключиться через OpenConnect. Проверь доступ к шлюзу, группу и сертификат.',
   oc_timeout: 'OpenConnect не ответил вовремя. Проверь состояние подключения.',
@@ -257,6 +265,9 @@ const messages: Record<string, Message> = {
   port_busy: 'Порт уже занят. Попробуй включить прокси ещё раз.',
   invalid_profile: 'Проверь провайдера и выбранный сервер.',
 }
+export const vpnInterceptionWarning: Message =
+  'ProxyBridge или другой перехватчик может помешать подключению к VPN. Проверь правила для powershell.exe и openconnect.exe.'
+
 function errorCode(error: unknown) {
   const code = error instanceof Error ? error.message : String(error)
   return Object.hasOwn(messages, code) ? code : 'unknown'
@@ -444,6 +455,16 @@ export function usePilot(mode: Mode, env: Environment) {
   const oc = desktop && supportsOpenConnect ? cisco?.openconnect : undefined
   const vpnClient = desktop && supportsOpenConnect ? selectedClient(cisco, preference) : 'cisco'
   const vpnActive = !!(oc?.running || cisco?.connected)
+  const vpnConflict = !mac && bridge === 'off' && (oc?.conflict ?? conflict)
+  const vpnWarning =
+    vpnConflict &&
+    vpnClient === 'openconnect' &&
+    !vpnActive &&
+    oc?.configured &&
+    oc.available &&
+    canOpenConnect
+      ? t(vpnInterceptionWarning)
+      : ''
   function chooseVpn(client: VpnClient) {
     setPreference(client)
     try {
@@ -1122,8 +1143,11 @@ export function usePilot(mode: Mode, env: Environment) {
     if (changed && cisco.connected && holdInterception.current && bridge === 'off') {
       holdInterception.current = false
       setStartupProblem('')
-      if (canApply && interceptionEnabled && live && !conflict) {
-        void perform('apply', () => connect(config))
+      if (vpnConflict) setConflict(true)
+      else if (canApply && interceptionEnabled && live) {
+        // The VPN status can clear a startup conflict. Allow the same retry as
+        // the Apply button. Windows checks for another interceptor again.
+        void perform('apply', () => connect(config, true))
         return
       }
     }
@@ -1567,7 +1591,7 @@ export function usePilot(mode: Mode, env: Environment) {
         // failed release nor an unhealthy guard may proceed to the VPN call.
         const restart = desktop && bridge === 'active'
         if (restart) await releaseRules()
-        let success = false
+        let resume = false
         try {
           const state = desktop
             ? await invoke<Cisco>(open ? 'openconnect_set' : 'cisco_set', { enabled })
@@ -1577,13 +1601,16 @@ export function usePilot(mode: Mode, env: Environment) {
               throw Error(state.openconnect?.error ?? 'oc_failed')
           } else if (state.connected !== enabled || state.openconnect?.running)
             throw Error('cisco_state_unknown')
-          success = true
+          // Use the snapshot from this attempt even if the last status poll
+          // still saw the interceptor that blocked VPN startup.
+          const blocked = state.openconnect?.conflict ?? vpnConflict
+          if (blocked && holdInterception.current) setConflict(true)
+          resume = !blocked
           return state
         } finally {
           if (
             live &&
-            (restart ||
-              (success && holdInterception.current && canApply && online && interceptionEnabled && !conflict))
+            (restart || (resume && holdInterception.current && canApply && online && interceptionEnabled))
           ) {
             restored = await applyRules(config, live)
           }
@@ -1624,6 +1651,7 @@ export function usePilot(mode: Mode, env: Environment) {
     hasVpn,
     canIntercept,
     canOpenConnect,
+    vpnWarning,
     oc,
     setAutoConnect,
     autoReturn,
