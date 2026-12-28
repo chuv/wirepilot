@@ -54,7 +54,11 @@ The local port stays the same. Existing connections may drop during a switch. Wi
 
 ### Connections and traffic
 
-**Log → Connections** groups TCP observations by executable path or Mac app bundle. Expand a row to see processes and endpoints. The two counts show connections in the latest snapshot and in the filtered history. Choose **Timeline** for a continuous list. WirePilot remembers the view. Snapshots run every two seconds while this tab is visible and keep up to 500 observations in memory. Short connections may be missed. The rule column describes how a new connection would be handled.
+**Log → Connections** groups TCP and UDP observations by executable path or Mac app bundle. To find an app that needs a rule, select **No rule** and run the app while the log is visible. You can filter by protocol. Click **+** to create a rule for the observed path, or the pencil to edit an existing rule. A TCP-only rule leaves the app's UDP sockets visible under **No rule**.
+
+Expand a row to see processes and endpoints. The two counts show observations in the latest snapshot and in the filtered history. Choose **Timeline** for a continuous list. WirePilot remembers the view. Snapshots run every two seconds while this tab is visible and keep up to 500 observations in memory. Short-lived sockets can be missed.
+
+An open UDP socket can be idle. Windows reports the local endpoint and owner. macOS can also report the peer of a connected UDP socket. **UDP · via proxy** identifies a destination WirePilot forwarded a datagram to during the sampling interval. These observations are separate from socket rows because the relay does not know the original PID or local port. A Windows rule label alone cannot be used as an executable path. The log keeps up to 256 distinct app and UDP destination pairs per interval in memory and discards pending observations on pause.
 
 **Traffic** shows apps or providers with the highest total usage first. Click a column heading to sort by name, share, download, upload or total. Click again to reverse the order. Expand an app to see its providers, or a provider to see its apps. The same sort order applies to the expanded rows.
 
@@ -84,7 +88,7 @@ On macOS, choose **TCP and UDP**, **TCP** or **UDP** when editing an application
 
 [ProxyBridge selects a UDP flow by process](https://github.com/InterceptSuite/ProxyBridge/blob/v4.3.0_Macos/MacOS/ProxyBridge/extension/AppProxyProvider.swift#L981-L1046) before it knows the destination. WirePilot checks each intercepted datagram and forwards only public IPv4 destinations using the default route. It drops intercepted packets for IPv6, local networks, explicit routes and reserved services such as DNS. If an app needs direct UDP to a local or work network, choose **TCP** for that app. A **Direct** rule keeps the matching traffic on the system route.
 
-The connection log shows TCP connections and matching rules. Verify the actual network path independently.
+The rule column in the log describes how a new connection would be handled. Verify the actual network path independently.
 
 <details>
 <summary><strong>Data, storage and network requests</strong></summary>

@@ -1,6 +1,8 @@
 //! Read-only desktop inventory. Never run a shell, a VPN client or a network probe.
 use serde::Serialize;
 
+pub(crate) mod udp;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Application {
     pub name: String,
@@ -9,10 +11,12 @@ pub struct Application {
     pub parents: Vec<String>,
 }
 
-/// One TCP observation. The local adapter is not proof of the route or exit.
+/// A socket or a UDP destination observed at the private proxy. Zero ports
+/// and PID denote unavailable fields. Never infer them from another socket.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
+    pub protocol: &'static str,
     pub pid: u32,
     pub path: String,
     pub local: String,

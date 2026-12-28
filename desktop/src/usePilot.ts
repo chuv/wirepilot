@@ -188,7 +188,7 @@ const messages: Record<string, Message> = {
   clipboard_unavailable: 'Буфер недоступен. Вставь ссылку в поле вручную.',
   vault_failed: 'Не удалось прочитать, сохранить или удалить данные провайдера.',
   storage_failed: 'Не удалось записать план. Проверь локальное хранилище.',
-  connections_unavailable: 'Не удалось получить список TCP-соединений.',
+  connections_unavailable: 'Не удалось получить список соединений.',
   traffic_unavailable: 'Не удалось очистить статистику трафика.',
   unsupported_platform: 'Эта функция недоступна на текущей платформе.',
   session_unavailable: 'Проверь, что комплект WirePilot распакован полностью.',

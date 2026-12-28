@@ -471,7 +471,7 @@ export function proxyProtocols(rules: Rule[]) {
 
 export const firstRule = (rules: Rule[], path: string, protocol: keyof typeof ruleProtocols = 'tcp') =>
   rules.find((r) => r.enabled && matches(r, path, protocol))
-// Editors need an existing rule even if it doesn't cover this TCP connection.
+// Editors need an existing rule even if it doesn't cover this protocol.
 export const exactRule = (rules: Rule[], path: string) =>
   rules.find(
     (r) =>

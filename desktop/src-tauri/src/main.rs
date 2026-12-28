@@ -182,8 +182,16 @@ async fn processes() -> Result<Vec<system::Application>> {
 }
 
 #[tauri::command]
-async fn connections() -> Result<Vec<system::Connection>> {
-    blocking(system::connections).await
+async fn connections(restart: Option<bool>) -> Result<Vec<system::Connection>> {
+    let mut peers = system::udp::poll(restart.unwrap_or(false));
+    let sockets = blocking(system::connections).await?;
+    peers.extend(sockets);
+    Ok(peers)
+}
+
+#[tauri::command]
+fn stop_journal() {
+    system::udp::stop();
 }
 
 #[tauri::command]
@@ -529,6 +537,7 @@ fn main() {
             openconnect::openconnect_set,
             processes,
             connections,
+            stop_journal,
             #[cfg(any(windows, target_os = "macos"))]
             traffic::traffic_snapshot,
             #[cfg(any(windows, target_os = "macos"))]

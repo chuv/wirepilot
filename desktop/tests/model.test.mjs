@@ -325,6 +325,62 @@ test('observations stay bounded, deduplicate sockets, preserve first sighting an
   )
 })
 
+test('TCP and UDP can share both endpoints without sharing history or matching rules', () => {
+  const legacy = {
+    path: '/Applications/Draft.app/Contents/MacOS/Draft',
+    pid: 88,
+    local: '192.0.2.3',
+    localPort: 12345,
+    remote: '192.0.2.6',
+    remotePort: 443,
+    network: 'other',
+    state: 'established',
+  }
+  const tcp = { ...legacy, protocol: 'tcp' }
+  const udp = { ...legacy, protocol: 'udp', state: 'connected' }
+  let log = mergeHistory([], [legacy, tcp, udp, udp], 100)
+  assert.equal(new Set(log.map((s) => s.key)).size, 2)
+  assert.equal(groupConnections(log)[0].present, 2)
+  log = mergeHistory(log, [legacy], 200)
+  assert.deepEqual(log.map((s) => [s.protocol ?? 'tcp', s.present, s.time]).sort(), [
+    ['tcp', true, 100],
+    ['udp', false, 100],
+  ])
+  log = mergeHistory(log, [udp, tcp], 300)
+  const rules = [
+    { path: tcp.path, protocol: 'tcp', enabled: true, target: 'direct' },
+    { path: '/Applications/Draft.app', protocol: 'udp', enabled: true, target: 'proxy' },
+  ]
+  assert.deepEqual(
+    log.map((s) => [s.time, firstRule(rules, s.path, s.protocol)?.target]),
+    [
+      [300, 'proxy'],
+      [100, 'direct'],
+    ],
+  )
+})
+
+test('a busy TCP table cannot crowd UDP out of the bounded journal', () => {
+  const tcp = Array.from({ length: 600 }, (_, i) => ({
+    path: 'C:\\Apps\\Browser.exe',
+    pid: 88,
+    local: '192.0.2.3',
+    localPort: 20000 + i,
+    remote: '192.0.2.6',
+    remotePort: 443,
+    protocol: 'tcp',
+    network: 'other',
+    state: 'established',
+  }))
+  const udp = { ...tcp[0], protocol: 'udp', state: 'bound', remote: '', remotePort: 0 }
+  const other = { ...tcp[0], path: 'C:\\Apps\\Late.exe', pid: 89, localPort: 48001 }
+  const log = mergeHistory(mergeHistory([], tcp, 100), [...tcp, udp, other], 200)
+  assert.ok(log.some((row) => row.path === other.path))
+  assert.equal(log.length, 500)
+  assert.ok(log.some((row) => row.protocol === 'udp' && row.present && row.time === 200))
+  assert.ok(log.some((row) => row.protocol === 'tcp' && row.present && row.time === 100))
+})
+
 test('connection groups combine PIDs per path and keep earlier sockets and distinct copies separate', () => {
   const first = { path: 'C:\\Apps\\Update.exe', pid: 70, present: true }
   const earlier = { path: 'c:\\apps\\UPDATE.EXE', pid: 69, present: false }

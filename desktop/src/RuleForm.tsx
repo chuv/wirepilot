@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { FolderOpen, Search, Trash2 } from 'lucide-react'
 import { AppIcon } from './Art'
 import { Modal, Question, Switch, Target } from './Forms'
-import type { Seen } from './history'
+import { ruleLabel, type Seen } from './history'
 import {
   application,
   exactRule,
@@ -43,7 +43,7 @@ const labels: Record<Input, string> = {
 function availableApps(apps: Application[], history: Seen[]) {
   const result = new Map(apps.map((a) => [a.path.toLowerCase(), a]))
   for (const s of history)
-    if (!result.has(s.path.toLowerCase()))
+    if (!ruleLabel(s) && !result.has(s.path.toLowerCase()))
       result.set(s.path.toLowerCase(), { path: s.path, name: application(s.path).name, instances: 0 })
   return [...result.values()]
 }
@@ -125,8 +125,14 @@ export function RuleForm({
     !chosen && input === 'list'
       ? filterApps(rows, query).sort((a, b) => Number(!!taken(a)) - Number(!!taken(b)))
       : []
-  const counts = new Map<string, number>()
-  for (const s of history) counts.set(s.path.toLowerCase(), 1 + (counts.get(s.path.toLowerCase()) ?? 0))
+  const counts = new Map<string, { tcp: number; udp: number }>()
+  for (const s of history) {
+    if (ruleLabel(s)) continue
+    const key = s.path.toLowerCase()
+    const count = counts.get(key) ?? { tcp: 0, udp: 0 }
+    count[s.protocol ?? 'tcp']++
+    counts.set(key, count)
+  }
   const candidates = chosen && !p.mac ? relatedApps(path, rows) : []
   const extras = selected
     .filter((a) => !candidates.some((c) => a.path.toLowerCase() === c.path.toLowerCase()))
@@ -273,7 +279,8 @@ export function RuleForm({
                         </span>
                         <small>
                           {existing ? t('Есть правило') : a.reason}
-                          {!!n && <span>TCP · {n}</span>}
+                          {!!n?.tcp && <span>TCP · {n.tcp}</span>}
+                          {!!n?.udp && <span>UDP · {n.udp}</span>}
                         </small>
                       </label>
                     )

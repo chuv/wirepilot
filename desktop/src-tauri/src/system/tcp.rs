@@ -1,19 +1,19 @@
-//! Snapshot active TCP sockets. No interception, DNS lookups, or connection attempts.
+//! Snapshot TCP connections and UDP bindings. No interception, DNS lookups, or connection attempts.
 use super::{
     Connection,
     windows::{Lookup, active_adapters},
 };
 use std::collections::HashMap;
 use std::net::IpAddr;
-use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_NOT_SUPPORTED};
+use windows_sys::Win32::Foundation::ERROR_NO_DATA;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_SYN_RCVD, MIB_TCP_STATE_SYN_SENT, MIB_TCP6ROW_OWNER_PID,
-    MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+    MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS,
 };
-use wirepilot::windows::{tcp_rows, tcp6_rows};
+use wirepilot::windows::{tcp_rows, tcp6_rows, udp_rows, udp6_rows};
 
 const ERROR: &str = "connections_unavailable";
 const MAX_ROWS: usize = 2048;
@@ -100,96 +100,142 @@ impl Adapters {
     }
 }
 
-fn observations(
-    v4: &[MIB_TCPROW_OWNER_PID],
-    v6: &[MIB_TCP6ROW_OWNER_PID],
-    adapters: &Adapters,
-    mut resolve: impl FnMut(u32) -> Option<String>,
-) -> Vec<Connection> {
-    let ipv4 = v4.iter().map(|r| {
-        (
-            r.dwOwningPid,
-            r.dwState,
-            IpAddr::from(r.dwLocalAddr.to_ne_bytes()),
-            r.dwLocalPort,
-            IpAddr::from(r.dwRemoteAddr.to_ne_bytes()),
-            r.dwRemotePort,
-        )
-    });
-    let ipv6 = v6.iter().map(|r| {
-        (
-            r.dwOwningPid,
-            r.dwState,
-            IpAddr::from(r.ucLocalAddr),
-            r.dwLocalPort,
-            IpAddr::from(r.ucRemoteAddr),
-            r.dwRemotePort,
-        )
-    });
-    let mut entries = Vec::new();
-    let mut owners = HashMap::new();
-    // Bound serialized data even when a long EXE path occurs in many rows.
-    let mut path_bytes = 0;
-    for (pid, state, local, local_port, remote, remote_port) in ipv4.chain(ipv6) {
-        let state = match state as i32 {
-            MIB_TCP_STATE_ESTAB => "established",
-            MIB_TCP_STATE_SYN_SENT | MIB_TCP_STATE_SYN_RCVD => "connecting",
-            _ => continue,
-        };
-        // The upper WORD of Windows' port fields is unspecified.
-        let local_port = u16::from_be(local_port as u16);
-        let remote_port = u16::from_be(remote_port as u16);
-        if pid == 0 || local_port == 0 || remote_port == 0 || remote.is_unspecified() {
-            continue;
-        }
-        // Cache missing, hidden and out-of-session owners too. Never share
-        // PID lookups with the next snapshot, where the owner may differ.
-        let Some(path) = owners.entry(pid).or_insert_with(|| resolve(pid)) else {
-            continue;
-        };
-        path_bytes += path.len();
-        if path_bytes > 2 * 1024 * 1024 {
-            break;
-        }
-        entries.push(Connection {
-            pid,
-            path: path.clone(),
-            local: local.to_string(),
-            local_port,
-            remote: remote.to_string(),
-            remote_port,
-            state,
-            network: adapters.network(local),
-        });
-        if entries.len() == MAX_ROWS {
-            break;
-        }
+// A disabled address family or transient table error must not suppress the
+// other tables. Only a genuine empty table counts as a successful read.
+fn table<T>(rows: std::io::Result<Vec<T>>) -> Option<Vec<T>> {
+    match rows {
+        Ok(rows) => Some(rows),
+        Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => Some(Vec::new()),
+        Err(_) => None,
     }
-    entries
 }
 
-fn table<T>(rows: std::io::Result<Vec<T>>) -> Result<Vec<T>, &'static str> {
-    match rows {
-        Ok(rows) => Ok(rows),
-        Err(error)
-            if matches!(
-                error.raw_os_error().map(|n| n as u32),
-                Some(ERROR_NOT_SUPPORTED | ERROR_NO_DATA)
-            ) =>
-        {
-            Ok(Vec::new())
+struct Socket {
+    pid: u32,
+    local: IpAddr,
+    local_port: u32,
+    // UDP_TABLE_OWNER_PID has no remote endpoint, even for connected sockets.
+    tcp: Option<(u32, IpAddr, u32)>,
+}
+
+fn observations(
+    tcp4: std::io::Result<Vec<MIB_TCPROW_OWNER_PID>>,
+    tcp6: std::io::Result<Vec<MIB_TCP6ROW_OWNER_PID>>,
+    udp4: std::io::Result<Vec<MIB_UDPROW_OWNER_PID>>,
+    udp6: std::io::Result<Vec<MIB_UDP6ROW_OWNER_PID>>,
+    adapters: &Adapters,
+    mut resolve: impl FnMut(u32) -> Option<String>,
+) -> Result<Vec<Connection>, &'static str> {
+    let (tcp4, tcp6) = (table(tcp4), table(tcp6));
+    let (udp4, udp6) = (table(udp4), table(udp6));
+    if tcp4.is_none() && tcp6.is_none() && udp4.is_none() && udp6.is_none() {
+        return Err(ERROR);
+    }
+    let mut tcp4 = tcp4.unwrap_or_default().into_iter().map(|r| Socket {
+        pid: r.dwOwningPid,
+        local: r.dwLocalAddr.to_ne_bytes().into(),
+        local_port: r.dwLocalPort,
+        tcp: Some((
+            r.dwState,
+            r.dwRemoteAddr.to_ne_bytes().into(),
+            r.dwRemotePort,
+        )),
+    });
+    let mut tcp6 = tcp6.unwrap_or_default().into_iter().map(|r| Socket {
+        pid: r.dwOwningPid,
+        local: r.ucLocalAddr.into(),
+        local_port: r.dwLocalPort,
+        tcp: Some((r.dwState, r.ucRemoteAddr.into(), r.dwRemotePort)),
+    });
+    let mut udp4 = udp4.unwrap_or_default().into_iter().map(|r| Socket {
+        pid: r.dwOwningPid,
+        local: r.dwLocalAddr.to_ne_bytes().into(),
+        local_port: r.dwLocalPort,
+        tcp: None,
+    });
+    let mut udp6 = udp6.unwrap_or_default().into_iter().map(|r| Socket {
+        pid: r.dwOwningPid,
+        local: r.ucLocalAddr.into(),
+        local_port: r.dwLocalPort,
+        tcp: None,
+    });
+
+    let mut owners = HashMap::new();
+    let mut visible = |row: Socket| {
+        // The upper WORD of Windows' port fields is unspecified.
+        let local_port = u16::from_be(row.local_port as u16);
+        if row.pid == 0 || local_port == 0 {
+            return None;
         }
-        Err(_) => Err(ERROR),
+        let (protocol, state, remote, remote_port) = if let Some((state, remote, port)) = row.tcp {
+            let state = match state as i32 {
+                MIB_TCP_STATE_ESTAB => "established",
+                MIB_TCP_STATE_SYN_SENT | MIB_TCP_STATE_SYN_RCVD => "connecting",
+                _ => return None,
+            };
+            let port = u16::from_be(port as u16);
+            if port == 0 || remote.is_unspecified() {
+                return None;
+            }
+            ("tcp", state, Some(remote), port)
+        } else {
+            ("udp", "bound", None, 0)
+        };
+        // Cache missing, hidden and out-of-session owners too. Never share
+        // PID lookups with the next snapshot, where the owner may differ.
+        let path = owners
+            .entry(row.pid)
+            .or_insert_with(|| resolve(row.pid))
+            .as_ref()?;
+        Some(Connection {
+            pid: row.pid,
+            path: path.clone(),
+            protocol,
+            local: row.local.to_string(),
+            local_port,
+            remote: remote.map(|ip| ip.to_string()).unwrap_or_default(),
+            remote_port,
+            state,
+            network: adapters.network(row.local),
+        })
+    };
+    // Take one visible socket per table per round. A large TCP table or a
+    // prefix of hidden owners must not crowd UDP or IPv6 out of the snapshot.
+    let mut tables: [&mut dyn Iterator<Item = Socket>; 4] =
+        [&mut tcp4, &mut udp4, &mut tcp6, &mut udp6];
+    let mut entries = Vec::new();
+    let mut path_bytes = 0;
+    loop {
+        let before = entries.len();
+        for rows in &mut tables {
+            let Some(entry) = rows.find_map(&mut visible) else {
+                continue;
+            };
+            path_bytes += entry.path.len();
+            if path_bytes > 2 * 1024 * 1024 {
+                return Ok(entries);
+            }
+            entries.push(entry);
+            if entries.len() == MAX_ROWS {
+                return Ok(entries);
+            }
+        }
+        if entries.len() == before {
+            return Ok(entries);
+        }
     }
 }
 
 pub fn connections() -> Result<Vec<Connection>, &'static str> {
     let mut lookup = Lookup::new().ok_or(ERROR)?;
-    let v4 = table(tcp_rows(TCP_TABLE_OWNER_PID_ALL))?;
-    let v6 = table(tcp6_rows())?;
-    Ok(observations(&v4, &v6, &Adapters::snapshot(), |pid| {
-        lookup.image(pid).map(|image| image.path)
-    }))
+    observations(
+        tcp_rows(TCP_TABLE_OWNER_PID_ALL),
+        tcp6_rows(),
+        udp_rows(),
+        udp6_rows(),
+        &Adapters::snapshot(),
+        |pid| lookup.image(pid).map(|image| image.path),
+    )
 }
 
 #[cfg(test)]
@@ -208,6 +254,15 @@ mod tests {
             dwRemotePort: 0xffff0000 | u32::from(443u16.to_be()),
             dwState: MIB_TCP_STATE_ESTAB as u32,
             dwOwningPid: 51,
+        }
+    }
+
+    fn udp() -> MIB_UDPROW_OWNER_PID {
+        let row = sample();
+        MIB_UDPROW_OWNER_PID {
+            dwOwningPid: row.dwOwningPid,
+            dwLocalAddr: row.dwLocalAddr,
+            dwLocalPort: row.dwLocalPort,
         }
     }
 
@@ -273,10 +328,18 @@ mod tests {
             ..Default::default()
         };
         let mut queries = 0;
-        let entries = observations(&[row], &[ipv6], &map, |_| {
-            queries += 1;
-            Some(r"C:\Demo\app.exe".into())
-        });
+        let entries = observations(
+            Ok(vec![row]),
+            Ok(vec![ipv6]),
+            Ok(vec![]),
+            Ok(vec![]),
+            &map,
+            |_| {
+                queries += 1;
+                Some(r"C:\Demo\app.exe".into())
+            },
+        )
+        .unwrap();
         assert_eq!(queries, 1);
         assert_eq!(entries.len(), 2);
         assert_eq!(
@@ -284,7 +347,7 @@ mod tests {
             serde_json::json!({
                 "pid": 51, "path": r"C:\Demo\app.exe", "local": "192.0.2.1",
                 "localPort": 50000, "remote": "192.0.2.2", "remotePort": 443,
-                "state": "established", "network": "cisco"
+                "protocol": "tcp", "state": "established", "network": "cisco"
             })
         );
         assert_eq!(entries[1].local, "2001:db8::1");
@@ -327,15 +390,170 @@ mod tests {
                 ..row
             },
         ];
-        let entries = observations(&rows, &[], &Adapters::default(), |pid| {
-            assert_eq!(pid, 52);
-            None
-        });
+        let entries = observations(
+            Ok(rows.to_vec()),
+            Ok(vec![]),
+            Ok(vec![]),
+            Ok(vec![]),
+            &Adapters::default(),
+            |pid| {
+                assert_eq!(pid, 52);
+                None
+            },
+        )
+        .unwrap();
         assert!(entries.is_empty());
         let rows = vec![row; MAX_ROWS + 1];
-        let entries = observations(&rows, &[], &Adapters::default(), |_| {
-            Some(r"C:\Demo\app.exe".into())
-        });
+        let entries = observations(
+            Ok(rows),
+            Ok(vec![]),
+            Ok(vec![]),
+            Ok(vec![]),
+            &Adapters::default(),
+            |_| Some(r"C:\Demo\app.exe".into()),
+        )
+        .unwrap();
         assert_eq!(entries.len(), MAX_ROWS);
+    }
+
+    #[test]
+    fn udp_reports_only_bindings_and_shares_tcp_owner_filtering() {
+        let mut map = Adapters::default();
+        map.insert(IpAddr::from([192, 0, 2, 1]), "cisco");
+        let bound = udp();
+        let wildcard = MIB_UDPROW_OWNER_PID {
+            dwLocalAddr: 0,
+            ..bound
+        };
+        let ipv6 = MIB_UDP6ROW_OWNER_PID {
+            dwOwningPid: bound.dwOwningPid,
+            ucLocalAddr: Ipv6Addr::LOCALHOST.octets(),
+            dwLocalPort: 0xaa000000 | u32::from(5353u16.to_be()),
+            ..Default::default()
+        };
+        let mut queries = Vec::new();
+        let entries = observations(
+            Ok(vec![sample()]),
+            Ok(vec![]),
+            Ok(vec![
+                MIB_UDPROW_OWNER_PID {
+                    dwOwningPid: 0,
+                    ..bound
+                },
+                MIB_UDPROW_OWNER_PID {
+                    dwOwningPid: 53,
+                    dwLocalPort: 0xbeef0000,
+                    ..bound
+                },
+                MIB_UDPROW_OWNER_PID {
+                    dwOwningPid: 52,
+                    ..bound
+                },
+                bound,
+                wildcard,
+            ]),
+            Ok(vec![
+                MIB_UDP6ROW_OWNER_PID {
+                    dwOwningPid: 52,
+                    ..ipv6
+                },
+                ipv6,
+            ]),
+            &map,
+            |pid| {
+                queries.push(pid);
+                (pid == 51).then(|| r"C:\Demo\app.exe".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(queries, [51, 52]);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].protocol, "tcp");
+        assert_eq!(
+            serde_json::to_value(&entries[1]).unwrap(),
+            serde_json::json!({
+                "pid": 51, "path": r"C:\Demo\app.exe", "local": "192.0.2.1",
+                "localPort": 50000, "remote": "", "remotePort": 0,
+                "protocol": "udp", "state": "bound", "network": "cisco"
+            })
+        );
+        assert_eq!(entries[2].local, "::1");
+        assert_eq!(entries[2].local_port, 5353);
+        assert_eq!(entries[2].network, "loopback");
+        assert_eq!(entries[3].local, "0.0.0.0");
+        assert_eq!(entries[3].network, "unknown");
+        for entry in &entries[1..] {
+            assert_eq!(entry.protocol, "udp");
+            assert!(entry.remote.is_empty());
+            assert_eq!(entry.remote_port, 0);
+            assert_eq!(entry.state, "bound");
+        }
+    }
+
+    #[test]
+    fn individual_table_failures_preserve_other_protocols() {
+        use std::io::{Error, ErrorKind};
+        let failed = || Error::from(ErrorKind::PermissionDenied);
+        let adapters = Adapters::default();
+        let owner = |_| Some(r"C:\Demo\app.exe".into());
+        for (tcp, udp, protocol) in [
+            (Ok(vec![sample()]), Err(failed()), "tcp"),
+            (Err(failed()), Ok(vec![udp()]), "udp"),
+        ] {
+            let entries =
+                observations(tcp, Err(failed()), udp, Err(failed()), &adapters, owner).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].protocol, protocol);
+        }
+        assert_eq!(
+            observations(
+                Err(failed()),
+                Err(failed()),
+                Err(failed()),
+                Err(failed()),
+                &adapters,
+                owner
+            )
+            .unwrap_err(),
+            ERROR,
+        );
+        assert!(
+            observations(
+                Err(failed()),
+                Err(failed()),
+                Err(Error::from_raw_os_error(ERROR_NO_DATA as i32)),
+                Err(failed()),
+                &adapters,
+                owner
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn busy_tcp_and_hidden_owners_cannot_starve_udp_at_either_limit() {
+        for (size, limit) in [(16, MAX_ROWS), (4096, 512)] {
+            let mut rows = vec![
+                MIB_UDPROW_OWNER_PID {
+                    dwOwningPid: 52,
+                    ..udp()
+                };
+                MAX_ROWS
+            ];
+            rows.push(udp());
+            let entries = observations(
+                Ok(vec![sample(); MAX_ROWS]),
+                Ok(vec![]),
+                Ok(rows),
+                Ok(vec![]),
+                &Adapters::default(),
+                |pid| (pid == 51).then(|| "a".repeat(size)),
+            )
+            .unwrap();
+            assert_eq!(entries.len(), limit);
+            assert_eq!(entries[0].protocol, "tcp");
+            assert_eq!(entries[1].protocol, "udp");
+        }
     }
 }

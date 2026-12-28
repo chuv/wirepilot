@@ -1,6 +1,6 @@
 // Check a specific worker via libproc. For the privileged extension only,
 // match the reverse UDP tuple in a bounded kernel snapshot. The optional
-// TCP journal enumerates processes of the current user on demand.
+// socket journal enumerates processes of the current user on demand.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <libproc.h>
@@ -38,24 +38,41 @@ static int matches_tcp(const struct tcp_sockinfo *tcp, uint16_t port, uint16_t p
            ntohl(in->insi_faddr.ina_46.i46a_addr4.s_addr) == INADDR_LOOPBACK;
 }
 
-// Keep OS-private fields in C. Only connecting or established endpoints
-// are visible in the journal. Both addresses use network byte order.
+// wp_tcp_rows keeps its original layout and 0/1 established flag.
+// Only wp_socket_rows can return the two additional UDP states.
+enum { WP_TCP_CONNECTING = 0, WP_TCP_ESTABLISHED = 1, WP_UDP_BOUND = 2, WP_UDP_CONNECTED = 3 };
 struct wp_tcp_row {
     uint8_t local[16], remote[16];
     uint16_t local_port, remote_port;
-    uint8_t v6, established;
+    uint8_t v6, state;
 };
 
-static int observe(struct wp_tcp_row *row, const struct tcp_sockinfo *tcp, int v6) {
-    const struct in_sockinfo *in = &tcp->tcpsi_ini;
-    if (tcp->tcpsi_state != TSI_S_ESTABLISHED &&
-        tcp->tcpsi_state != TSI_S_SYN_SENT && tcp->tcpsi_state != TSI_S_SYN_RECEIVED)
+static int observe(struct wp_tcp_row *row, const struct socket_info *socket, int include_udp) {
+    if (socket->soi_family != AF_INET && socket->soi_family != AF_INET6)
         return 0;
+    const struct in_sockinfo *in;
+    if (socket->soi_kind == SOCKINFO_TCP && socket->soi_type == SOCK_STREAM &&
+        socket->soi_protocol == IPPROTO_TCP) {
+        const struct tcp_sockinfo *tcp = &socket->soi_proto.pri_tcp;
+        if (tcp->tcpsi_state != TSI_S_ESTABLISHED &&
+            tcp->tcpsi_state != TSI_S_SYN_SENT && tcp->tcpsi_state != TSI_S_SYN_RECEIVED)
+            return 0;
+        in = &tcp->tcpsi_ini;
+        row->state = tcp->tcpsi_state == TSI_S_ESTABLISHED ? WP_TCP_ESTABLISHED : WP_TCP_CONNECTING;
+    } else if (include_udp && socket->soi_kind == SOCKINFO_IN && socket->soi_type == SOCK_DGRAM &&
+               socket->soi_protocol == IPPROTO_UDP) {
+        in = &socket->soi_proto.pri_in;
+        if (!in->insi_lport)
+            return 0;
+        // A sendto() destination on an unconnected socket is not a peer.
+        row->state = (socket->soi_state & SOI_S_ISCONNECTED) ? WP_UDP_CONNECTED : WP_UDP_BOUND;
+    } else {
+        return 0;
+    }
     row->local_port = ntohs((uint16_t)in->insi_lport);
-    row->remote_port = ntohs((uint16_t)in->insi_fport);
-    row->established = tcp->tcpsi_state == TSI_S_ESTABLISHED;
-    row->v6 = v6;
-    if (v6) {
+    row->remote_port = row->state == WP_UDP_BOUND ? 0 : ntohs((uint16_t)in->insi_fport);
+    row->v6 = socket->soi_family == AF_INET6;
+    if (row->v6) {
         memcpy(row->local, &in->insi_laddr.ina_6, 16);
         memcpy(row->remote, &in->insi_faddr.ina_6, 16);
     } else {
@@ -93,6 +110,12 @@ static int scan(int pid, int protocol, uint16_t port, uint16_t peer, struct wp_t
             int n = proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO, &info, sizeof(info));
             if (n != (int)sizeof(info))
                 continue;
+            if (rows) {
+                result += observe(rows + result, &info.psi, protocol == 0);
+                if (result >= limit)
+                    break;
+                continue;
+            }
             if (protocol == IPPROTO_UDP) {
                 if (matches_udp(&info.psi, port)) {
                     result = 1;
@@ -104,13 +127,7 @@ static int scan(int pid, int protocol, uint16_t port, uint16_t peer, struct wp_t
                 info.psi.soi_type != SOCK_STREAM || info.psi.soi_protocol != IPPROTO_TCP)
                 continue;
             const struct tcp_sockinfo *tcp = &info.psi.soi_proto.pri_tcp;
-            if (rows) {
-                if (info.psi.soi_family != AF_INET && info.psi.soi_family != AF_INET6)
-                    continue;
-                result += observe(rows + result, tcp, info.psi.soi_family == AF_INET6);
-                if (result >= limit)
-                    break;
-            } else if (info.psi.soi_family == AF_INET && matches_tcp(tcp, port, peer)) {
+            if (info.psi.soi_family == AF_INET && matches_tcp(tcp, port, peer)) {
                 result = 1;
                 break;
             }
@@ -205,4 +222,10 @@ int wp_tcp_rows(int pid, struct wp_tcp_row *rows, int limit) {
     if (limit <= 0 || !rows)
         return -EINVAL;
     return scan(pid, IPPROTO_TCP, 0, 0, rows, limit);
+}
+
+int wp_socket_rows(int pid, struct wp_tcp_row *rows, int limit) {
+    if (limit <= 0 || !rows)
+        return -EINVAL;
+    return scan(pid, 0, 0, 0, rows, limit);
 }

@@ -2,7 +2,7 @@
 //! worker alive while consulting these snapshots.
 use std::ffi::OsStr;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn wp_user_pids(pids: *mut i32, bytes: i32) -> i32;
     fn wp_user_start(pid: i32) -> u64;
     fn wp_tcp_rows(pid: i32, rows: *mut RawRow, limit: i32) -> i32;
+    fn wp_socket_rows(pid: i32, rows: *mut RawRow, limit: i32) -> i32;
 }
 
 /// One bounded list for each explicit snapshot. Protected or vanished
@@ -219,7 +220,7 @@ struct RawRow {
     local_port: u16,
     remote_port: u16,
     v6: u8,
-    established: u8,
+    state: u8,
 }
 
 pub struct TcpRow {
@@ -230,8 +231,19 @@ pub struct TcpRow {
     pub established: bool,
 }
 
+pub enum SocketRow {
+    Tcp(TcpRow),
+    Udp {
+        local: SocketAddr,
+        peer: Option<SocketAddr>,
+    },
+}
+
 impl RawRow {
-    fn decode(self) -> Option<TcpRow> {
+    fn decode(self) -> Option<SocketRow> {
+        if self.local_port == 0 {
+            return None;
+        }
         let ip = |bytes: [u8; 16]| {
             if self.v6 != 0 {
                 IpAddr::from(bytes).to_canonical()
@@ -239,23 +251,48 @@ impl RawRow {
                 IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]])
             }
         };
+        let local = ip(self.local);
         let remote = ip(self.remote);
-        if self.local_port == 0 || self.remote_port == 0 || remote.is_unspecified() {
-            return None;
+        let has_peer = self.remote_port != 0 && !remote.is_unspecified();
+        // The last byte of wp_tcp_row is still a boolean for wp_tcp_rows.
+        // A UDP bind says nothing about a particular datagram or destination.
+        match self.state {
+            0 | 1 if has_peer => Some(SocketRow::Tcp(TcpRow {
+                local,
+                remote,
+                local_port: self.local_port,
+                remote_port: self.remote_port,
+                established: self.state == 1,
+            })),
+            2 | 3 => Some(SocketRow::Udp {
+                local: SocketAddr::new(local, self.local_port),
+                peer: (self.state == 3 && has_peer)
+                    .then_some(SocketAddr::new(remote, self.remote_port)),
+            }),
+            _ => None,
         }
-        Some(TcpRow {
-            local: ip(self.local),
-            remote,
-            local_port: self.local_port,
-            remote_port: self.remote_port,
-            established: self.established != 0,
-        })
     }
 }
 
-/// Enumerate active sockets only on demand. Check both ownership and birth
-/// time again after sampling to avoid attaching observations to a reused PID.
-pub fn visit_tcp(mut visit: impl FnMut(u32, &std::path::Path, TcpRow) -> bool) -> io::Result<()> {
+/// Enumerate TCP and UDP together, with one descriptor scan per process.
+pub fn visit_sockets(visit: impl FnMut(u32, &Path, SocketRow) -> bool) -> io::Result<()> {
+    visit_rows(wp_socket_rows, visit)
+}
+
+/// Keep TCP-only callers independent of the UDP snapshot and its row limit.
+pub fn visit_tcp(mut visit: impl FnMut(u32, &Path, TcpRow) -> bool) -> io::Result<()> {
+    visit_rows(wp_tcp_rows, |pid, path, row| match row {
+        SocketRow::Tcp(tcp) => visit(pid, path, tcp),
+        SocketRow::Udp { .. } => true,
+    })
+}
+
+// Check ownership and birth time again after sampling to avoid attaching
+// observations to a reused PID.
+fn visit_rows(
+    scan: unsafe extern "C" fn(i32, *mut RawRow, i32) -> i32,
+    mut visit: impl FnMut(u32, &Path, SocketRow) -> bool,
+) -> io::Result<()> {
     let mut rows = vec![RawRow::default(); 2048];
     for pid in user_pids()? {
         // SAFETY: wp_user_start accepts a positive PID and returns zero on failure.
@@ -265,7 +302,7 @@ pub fn visit_tcp(mut visit: impl FnMut(u32, &std::path::Path, TcpRow) -> bool) -
         }
         // SAFETY: the C side writes at most rows.len() initialized wp_tcp_row
         // records, matching RawRow's repr(C) layout. It retains no pointers.
-        let count = unsafe { wp_tcp_rows(pid as i32, rows.as_mut_ptr(), rows.len() as i32) };
+        let count = unsafe { scan(pid as i32, rows.as_mut_ptr(), rows.len() as i32) };
         if count <= 0 || count as usize > rows.len() {
             continue;
         }
@@ -373,18 +410,59 @@ mod tests {
         assert!(row.decode().is_none());
         row.remote[..4].copy_from_slice(&[192, 0, 2, 1]);
         row.local[..4].copy_from_slice(&[127, 0, 0, 1]);
-        let plain = row.decode().unwrap();
+        let Some(SocketRow::Tcp(plain)) = row.decode() else {
+            panic!("missing IPv4 TCP socket");
+        };
         assert!(plain.local.is_loopback());
         assert_eq!(plain.remote.to_string(), "192.0.2.1");
         assert!(!plain.established);
         row.v6 = 1;
-        row.established = 1;
+        row.state = 1;
         row.remote = "2001:db8::1"
             .parse::<std::net::Ipv6Addr>()
             .unwrap()
             .octets();
-        let v6 = row.decode().unwrap();
+        let Some(SocketRow::Tcp(v6)) = row.decode() else {
+            panic!("missing IPv6 TCP socket");
+        };
         assert_eq!(v6.remote.to_string(), "2001:db8::1");
         assert!(v6.established);
+    }
+
+    #[test]
+    fn journal_udp_requires_a_port_and_reports_only_connected_peers() {
+        assert_eq!(size_of::<RawRow>(), 38);
+        let mut row = RawRow {
+            state: 2,
+            remote_port: 443,
+            ..Default::default()
+        };
+        row.remote[..4].copy_from_slice(&[192, 0, 2, 1]);
+        assert!(row.decode().is_none());
+        row.local_port = 52000;
+        let Some(SocketRow::Udp { local, peer }) = row.decode() else {
+            panic!("missing UDP bind");
+        };
+        assert_eq!(local, "0.0.0.0:52000".parse().unwrap());
+        assert!(peer.is_none());
+        row.state = 3;
+        let udp_peer = |row: RawRow| match row.decode() {
+            Some(SocketRow::Udp { peer, .. }) => peer,
+            _ => panic!("missing UDP socket"),
+        };
+        assert_eq!(udp_peer(row), Some("192.0.2.1:443".parse().unwrap()));
+        row.v6 = 1;
+        row.remote = "2001:db8::2"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        assert_eq!(udp_peer(row), Some("[2001:db8::2]:443".parse().unwrap()));
+        row.remote_port = 0;
+        assert!(udp_peer(row).is_none());
+        row.remote_port = 443;
+        row.remote = [0; 16];
+        assert!(udp_peer(row).is_none());
+        row.state = 4;
+        assert!(row.decode().is_none());
     }
 }

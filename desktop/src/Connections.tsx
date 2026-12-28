@@ -14,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { application, exactRule, examples, firstRule, pathError, type Mode, type Rule } from './model'
-import { groupConnections, mergeHistory, type Seen, type Socket } from './history'
+import { groupConnections, mergeHistory, ruleLabel, type Seen, type Socket } from './history'
 import { AppIcon, Flag } from './Art'
 import type { Pilot } from './usePilot'
 
@@ -54,12 +54,13 @@ function sample(): Seen[] {
   return [10, 0, 14, 15, 12, 11, 13, 2, 1, 3, 16, 0, 2, 0].map((app, i) => {
     const row: Socket = {
       path: examples[app].path,
+      protocol: i === 11 || i === 13 || i === 3 ? 'udp' : 'tcp',
       pid: 3600 + app * 12 + (i === 11 ? 1 : 0),
       local: '192.0.2.12',
       localPort: 52104 + i,
-      remote: i === 6 ? '2001:db8::18' : '203.0.113.' + (19 + i * 2),
-      remotePort: i === 3 ? 80 : 443,
-      state: 'established',
+      remote: i === 13 ? '' : i === 6 ? '2001:db8::18' : '203.0.113.' + (19 + i * 2),
+      remotePort: i === 13 ? 0 : i === 3 ? 3478 : 443,
+      state: i === 13 ? 'bound' : i === 11 || i === 3 ? 'connected' : 'established',
       network: 'other',
     }
     return { ...row, key: 'sample' + i, time: now - i * 3400, present: i !== 13 }
@@ -73,13 +74,15 @@ export function useHistory(mode: Mode, visible: boolean) {
   useEffect(() => {
     if (!visible || paused || mode === 'demo') return
     let stale = false,
-      inFlight = false
+      inFlight = false,
+      restart = true
     const read = async () => {
       if (stale || inFlight || document.hidden) return
       inFlight = true
       try {
-        const snapshot = await invoke<Socket[]>('connections')
+        const snapshot = await invoke<Socket[]>('connections', { restart })
         if (!stale) {
+          restart = false
           setRows((prev) => mergeHistory(prev, snapshot, Date.now()))
           setError(false)
         }
@@ -97,6 +100,7 @@ export function useHistory(mode: Mode, visible: boolean) {
       stale = true
       clearInterval(timer)
       document.removeEventListener('visibilitychange', read)
+      void invoke('stop_journal').catch(() => {})
     }
   }, [mode, visible, paused])
   return {
@@ -126,17 +130,27 @@ function savedGrouping() {
 }
 
 function describe(p: Pilot, s: Seen) {
-  const rule = firstRule(p.config.rules, s.path)
-  const proxy = rule?.target === 'proxy'
-  const destination = proxy
-    ? (p.current?.title ?? t('Через прокси'))
-    : rule || p.mode === 'demo'
-      ? t('Напрямую')
-      : t('Нет правила')
-  const app = application(s.path)
-  const peer = addr(s.remote, s.remotePort)
-  const local = addr(s.local, s.localPort)
-  return { ...s, rule, proxy, destination, app, peer, local }
+  const protocol = s.protocol ?? 'tcp'
+  const labelOnly = ruleLabel(s)
+  const rule = labelOnly ? undefined : firstRule(p.config.rules, s.path, protocol)
+  const proxy = labelOnly || rule?.target === 'proxy'
+  const destination = labelOnly
+    ? t('Через прокси')
+    : proxy
+      ? (p.current?.title ?? t('Через прокси'))
+      : rule || p.mode === 'demo'
+        ? t('Напрямую')
+        : t('Нет правила')
+  const app = application(s.path || t('Приложение неизвестно'))
+  const peer = s.remotePort ? addr(s.remote, s.remotePort) : t('Адрес неизвестен')
+  const local = s.localPort ? addr(s.local, s.localPort) : '—'
+  const adapter =
+    s.state === 'relayed'
+      ? t('Нет данных о сокете')
+      : s.local === '0.0.0.0' || s.local === '::'
+        ? t('Все интерфейсы')
+        : labels[s.network]
+  return { ...s, protocol, labelOnly, rule, proxy, destination, app, peer, local, adapter }
 }
 
 type Entry = ReturnType<typeof describe>
@@ -148,14 +162,16 @@ function Endpoints({ row, showLocal = true }: { row: Entry; showLocal?: boolean 
       <span className="names conn-peer" title={row.peer}>
         <b>{row.peer}</b>
         <small>
-          TCP
+          {row.protocol.toUpperCase()}
+          {row.state === 'bound' && ' ' + t('· сокет')}
+          {row.state === 'relayed' && ' ' + t('· через прокси')}
           {!row.present ? ' ' + t('· ранее') : row.state === 'connecting' ? ' ' + t('· попытка') : ''}
         </small>
       </span>
       {showLocal && (
         <span title={row.local} className="names conn-local">
           <b>{row.local}</b>
-          <small>{labels[row.network]}</small>
+          <small>{row.adapter}</small>
         </span>
       )}
     </>
@@ -188,14 +204,22 @@ function ConnectionRow({
   edit: Edit
 }) {
   const [expanded, expand] = useState(false)
-  const { path, app, proxy, destination, rule } = row
+  const { path, app, proxy, destination, rule, labelOnly } = row
   const demo = p.mode === 'demo'
-  const exact = exactRule(p.config.rules, path)
-  const unavailable =
-    proxy && (!p.current || (demo && !p.online) || (p.desktop && (!p.online || p.bridge !== 'active')))
+  const exact = labelOnly ? undefined : exactRule(p.config.rules, path)
+  const tcp = group?.rows.find((item) => item.protocol === 'tcp')
+  const udp = group?.rows.find((item) => item.protocol === 'udp')
+  const boundOnly = group?.rows.every((item) => item.state === 'bound')
+  const unavailable = !p.current || (demo && !p.online) || (p.desktop && (!p.online || p.bridge !== 'active'))
+  const planColor = (item: Entry) => (!item.proxy ? '' : unavailable ? 'warn' : 'on')
   const msg = pathError(path, [], 0, p.mode, p.mac)
   const disabled =
-    !p.hasInterception || !!p.busy || p.rulesLocked || !!msg || (!exact && p.config.rules.length >= 64)
+    labelOnly ||
+    !p.hasInterception ||
+    !!p.busy ||
+    p.rulesLocked ||
+    !!msg ||
+    (!exact && p.config.rules.length >= 64)
   const action = (exact ? t('Изменить правило') : t('Добавить правило')) + ' · ' + app.name
   const changeRule = () => edit(path, exact)
   const identity = (
@@ -204,31 +228,56 @@ function ConnectionRow({
       <span className="names">
         <b>{app.name}</b>
         <small>
-          {group
-            ? path.slice(0, -app.name.length)
-            : 'PID ' + row.pid + ' · ' + path.split(p.mac ? '/' : '\\').at(-2)}
+          {group && (
+            <span className="conn-protocol">
+              {tcp && udp ? 'TCP + UDP' : row.protocol.toUpperCase()}
+              {boundOnly && ' ' + t('· сокет')} ·{' '}
+            </span>
+          )}
+          {labelOnly
+            ? t('Метка правила')
+            : group
+              ? path.slice(0, -app.name.length)
+              : row.pid
+                ? 'PID ' + row.pid + ' · ' + path.split(p.mac ? '/' : '\\').at(-2)
+                : t('Через прокси')}
         </small>
       </span>
     </>
   )
-  const plan = (
-    <span className="names conn-rule" title={rule?.path}>
-      <b className={unavailable ? 'warn' : proxy ? 'on' : ''}>
-        {proxy ? (
-          p.current ? (
-            <Flag code={p.current.country} />
+  const plan =
+    tcp && udp && tcp.rule !== udp.rule ? (
+      <span className="names conn-rule">
+        {[tcp, udp].map((item) => (
+          <b key={item.protocol} title={item.rule?.path} className={planColor(item)}>
+            <small>{item.protocol.toUpperCase()}</small>
+            <span>{item.destination}</span>
+          </b>
+        ))}
+      </span>
+    ) : labelOnly ? (
+      <span className="names conn-rule">
+        <b>{t('Через прокси')}</b>
+      </span>
+    ) : (
+      <span className="names conn-rule" title={rule?.path}>
+        <b className={planColor(row)}>
+          {proxy ? (
+            p.current ? (
+              <Flag code={p.current.country} />
+            ) : (
+              <Plug size={14} />
+            )
           ) : (
-            <Plug size={14} />
-          )
-        ) : (
-          <ArrowUpRight size={14} />
-        )}
-        <span>{destination}</span>
-      </b>
-      <small>{assignment(p, rule)}</small>
-    </span>
-  )
+            <ArrowUpRight size={14} />
+          )}
+          <span>{destination}</span>
+        </b>
+        <small>{assignment(p, rule)}</small>
+      </span>
+    )
   const present = group ? group.present > 0 : row.present
+  const hasPeer = group?.rows.some((item) => item.present && item.remotePort)
   return (
     <>
       <div className={'conn-row' + (group ? ' conn-group' : '') + (present ? '' : ' past')}>
@@ -239,7 +288,7 @@ function ConnectionRow({
               {identity}
             </span>
             <span className="group-count" title={t('В последнем снимке')}>
-              <i className={'dot' + (present ? '' : ' quiet')} />
+              <i className={'dot' + (hasPeer ? '' : ' quiet')} />
               <small>{t('В снимке')}</small> {group.present}
             </span>
             <span className="group-count">
@@ -257,7 +306,7 @@ function ConnectionRow({
             {plan}
           </>
         )}
-        {p.hasInterception && (
+        {p.hasInterception && !labelOnly && (
           <button
             className={'icon-btn ' + (!exact ? 'add-conn' : '')}
             disabled={disabled}
@@ -281,8 +330,14 @@ function ConnectionRow({
             <div className={'conn-detail' + (item.present ? '' : ' past')} key={item.key}>
               <Observed row={item} />
               <span className="conn-pid">
-                <small>PID </small>
-                {item.pid}
+                {item.pid ? (
+                  <>
+                    <small>PID </small>
+                    {item.pid}
+                  </>
+                ) : (
+                  '—'
+                )}
               </span>
               <Endpoints row={item} />
             </div>
@@ -310,6 +365,7 @@ export function Journal({
 }) {
   const [search, query] = useState('')
   const [filter, setFilter] = useState('all')
+  const [protocol, setProtocol] = useState('all')
   const [limit, more] = useState(60)
   const demo = p.mode === 'demo'
   const [grouped, setGrouped] = useState(savedGrouping)
@@ -323,28 +379,34 @@ export function Journal({
     }
   }
   const needle = search.trim().toLowerCase()
-  const rows = history.rows
+  const matching = history.rows
+    .filter((s) => protocol === 'all' || (s.protocol ?? 'tcp') === protocol)
     .map((s) => describe(p, s))
-    .filter(({ rule, path, pid, present, network, proxy, destination, app, local, peer }) => {
-      if (filter === 'new' && rule) return false
-      if (filter === 'known' && !rule) return false
-      if (filter === 'current' && !present) return false
+    .filter(({ rule, path, pid, protocol, adapter, proxy, destination, app, local, peer }) => {
       if (!needle) return true
       const terms = [
         path,
         app.title,
-        pid,
+        pid || '',
         local,
         peer,
         destination,
         rule?.path,
         proxy ? t('Через прокси') : '',
         proxy && p.online && !p.desktop ? p.port : '',
-        labels[network],
-        'TCP',
+        adapter,
+        protocol,
       ]
       return terms.join(' ').toLowerCase().includes(needle)
     })
+  const uncovered = matching.filter((r) => !r.rule && !r.labelOnly)
+  const missing = groupConnections(uncovered).length
+  const rows =
+    filter === 'new'
+      ? uncovered
+      : matching.filter((r) =>
+          filter === 'known' ? r.rule || r.labelOnly : filter !== 'current' || r.present,
+        )
   const groups = grouped
     ? groupConnections(rows).sort(
         (a, b) =>
@@ -367,6 +429,17 @@ export function Journal({
         </div>
         {!activity && (
           <div className="tools">
+            <button
+              className="text-btn uncovered"
+              title={t('Приложения без правила для выбранного протокола')}
+              aria-pressed={filter === 'new'}
+              onClick={() => {
+                setFilter(filter === 'new' ? 'all' : 'new')
+                more(60)
+              }}
+            >
+              {t('Без правила')} · {missing}
+            </button>
             <button className="text-btn" onClick={history.toggle}>
               {history.paused ? <CirclePlay size={16} /> : <CirclePause size={16} />}
               {history.paused ? t('Продолжить') : t('Пауза')}
@@ -385,7 +458,7 @@ export function Journal({
       {activity ? (
         events
       ) : (
-        <section className="panel connections" data-demo={demo} aria-label={t('Соединения TCP')}>
+        <section className="panel connections" data-demo={demo} aria-label={t('Соединения TCP и UDP')}>
           <div className="conn-filters">
             <div className="tabs" role="group" aria-label={t('Вид соединений')}>
               <button aria-pressed={grouped} onClick={() => chooseView(true)}>
@@ -401,13 +474,26 @@ export function Journal({
                 aria-label={t('Поиск соединений')}
                 type="search"
                 value={search}
-                placeholder={t('Имя, PID, адрес или провайдер')}
+                placeholder={t('Имя, PID или адрес')}
                 onChange={(e) => {
                   query(e.target.value)
                   more(60)
                 }}
               />
             </div>
+            <select
+              className="protocol-filter"
+              aria-label={t('Протокол соединений')}
+              value={protocol}
+              onChange={(e) => {
+                setProtocol(e.target.value)
+                more(60)
+              }}
+            >
+              <option value="all">{t('TCP и UDP')}</option>
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+            </select>
             <div className="filter-field">
               <ListFilter size={15} />
               <select
@@ -420,7 +506,7 @@ export function Journal({
               >
                 <option value="all">
                   {t('Все (')}
-                  {history.rows.length})
+                  {matching.length})
                 </option>
                 <option value="new">{t('Без правила')}</option>
                 <option value="known">{t('С правилом')}</option>
@@ -432,19 +518,17 @@ export function Journal({
             <i className={'dot ' + (history.paused || history.error ? 'quiet' : '')} />
             {history.paused ? t('Сбор на паузе.') + ' ' : ''}
             {demo
-              ? t('Примеры TCP. Последний столбец показывает путь нового соединения с текущими правилами.')
-              : p.mac
-                ? t(
-                    'Снимки TCP каждые 2 с на этой вкладке. UDP здесь не виден. Список не подтверждает фактический маршрут.',
-                  )
-                : t(
-                    'Снимки TCP каждые 2 с на этой вкладке. Адаптер определён по локальному IP. План для EXE не подтверждает маршрут.',
-                  )}
+              ? t(
+                  'Примеры TCP и UDP. Последний столбец показывает путь нового соединения с текущими правилами.',
+                )
+              : t(
+                  'Снимки каждые 2 с на этой вкладке. Открытый UDP-сокет может не передавать данные. План не подтверждает маршрут.',
+                )}
           </p>
           {history.error && (
             <p className="warn">{t('Не удалось обновить соединения. Показаны предыдущие данные.')}</p>
           )}
-          {history.rows.length === 500 && <p className="observation">{t('Показано до 500 соединений.')}</p>}
+          {history.rows.length === 500 && <p className="observation">{t('Показано до 500 записей.')}</p>}
           {groups ? (
             <div className="conn-row conn-header conn-group">
               <div className="group-summary">
@@ -467,7 +551,7 @@ export function Journal({
           )}
           {!rows.length && (
             <div className="empty">
-              {history.loaded ? t('Нет подходящих соединений') : t('Читаю таблицу TCP…')}
+              {history.loaded ? t('Нет подходящих соединений') : t('Читаю таблицы TCP и UDP…')}
             </div>
           )}
           {groups

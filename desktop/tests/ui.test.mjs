@@ -287,6 +287,7 @@ async function desktopWindow(t, options = {}) {
           }
           return args.reserved.length ? 30270 : 2317
         }
+        if (op === 'stop_journal') return
         if (op === 'connections')
           return [
             {
@@ -3540,6 +3541,14 @@ test('journal groups filtered connections, expands per app and remembers the tim
   assert.equal(await details.count(), 3)
   assert.equal(await details.filter({ hasText: 'ранее' }).count(), 1)
   assert.deepEqual(await details.locator('.conn-pid').allTextContents(), ['PID 3600', 'PID 3601', 'PID 3600'])
+  const protocol = page.getByLabel('Протокол соединений')
+  await protocol.selectOption('udp')
+  assert.equal(await details.count(), 2)
+  assert.equal(await details.filter({ hasText: 'UDP' }).count(), 2)
+  await details.getByText('203.0.113.41:443').waitFor()
+  await details.getByText('192.0.2.12:52117').waitFor()
+  assert.doesNotMatch(await details.last().innerText(), /:0\b/)
+  await protocol.selectOption('all')
   for (const width of [860, 390]) {
     await page.setViewportSize({ width, height: 700 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
@@ -3560,6 +3569,10 @@ test('journal groups filtered connections, expands per app and remembers the tim
   assert.equal(await groups.count(), 0)
   assert.equal(await feed.count(), 1)
   await feed.getByText('203.0.113.41:443').waitFor()
+  assert.match(await feed.innerText(), /UDP/)
+  await protocol.selectOption('tcp')
+  assert.equal(await feed.count(), 0)
+  await protocol.selectOption('all')
   await page.reload()
   await button('Журнал').click()
   assert.equal(await button('Лента').getAttribute('aria-pressed'), 'true')
@@ -3567,6 +3580,137 @@ test('journal groups filtered connections, expands per app and remembers the tim
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /203\.0\.113|52115|3601/)
   await button('По приложениям').click()
   assert.equal(await discord.count(), 1)
+})
+
+test('journal distinguishes UDP sockets, destinations and proxy observations from TCP for one app', async (t) => {
+  const rule = { id: 1, path: '/Applications/Draft.app', target: 'proxy', protocol: 'udp', enabled: true }
+  const { page, button } = await desktopWindow(t, {
+    mac: { interception: true, connections: true },
+    plan: { rules: [rule] },
+  })
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    api.invoke = async (method, args) => {
+      if (method !== 'connections') return invoke(method, args)
+      const [legacy] = await invoke(method, args)
+      const udp = { ...legacy, protocol: 'udp' }
+      return [
+        legacy,
+        { ...udp, state: 'connected' },
+        { ...udp, state: 'bound', localPort: 54321, remote: '', remotePort: 0 },
+        {
+          ...udp,
+          state: 'relayed',
+          pid: 0,
+          local: '',
+          localPort: 0,
+          remote: '203.0.113.8',
+          remotePort: 8443,
+        },
+      ]
+    }
+  })
+  await button('Журнал').click()
+  const group = page.locator('button.group-summary').filter({ hasText: 'Draft.app' })
+  await group.click()
+  const plan = group.locator('.conn-rule')
+  assert.match(await plan.textContent(), /TCP.*Нет правила/)
+  assert.match(await plan.textContent(), /UDP.*Primary/)
+  const details = page.locator('.conn-detail:not(.conn-header)')
+  assert.equal(await details.count(), 4)
+  const search = page.getByLabel('Поиск соединений')
+  await search.fill('uDp')
+  assert.equal(await details.count(), 3)
+  await details.getByText('UDP · сокет').waitFor()
+  await details.getByText('Адрес неизвестен').waitFor()
+  const relayed = details.filter({ hasText: 'UDP · через прокси' })
+  await relayed.getByText('203.0.113.8:8443').waitFor()
+  assert.doesNotMatch(await relayed.innerText(), /PID\s*0|:0\b/)
+  await search.fill('')
+  await button('Лента').click()
+  const rows = page.locator('.conn-row:not(.conn-header)')
+  const protocol = page.getByLabel('Протокол соединений')
+  await protocol.selectOption('tcp')
+  assert.equal(await rows.count(), 1)
+  await rows.getByText('Нет правила').waitFor()
+  await protocol.selectOption('udp')
+  assert.equal(await rows.count(), 3)
+  assert.equal(await rows.filter({ hasText: 'Нет правила' }).count(), 0)
+  await search.fill('54321')
+  await rows.getByText('Адрес неизвестен').waitFor()
+  await search.fill('203.0.113.8')
+  assert.equal(await rows.count(), 1)
+  assert.match(await rows.innerText(), /UDP · через прокси/)
+  assert.doesNotMatch(await rows.innerText(), /PID\s*0|:0\b|undefined/)
+  const before = await page.evaluate(() => window.requests.length)
+  await button('Пауза').click()
+  await page.waitForFunction((start) => window.requests.slice(start).includes('stop_journal'), before)
+})
+
+test('a UDP-only app can be routed by full path from the no-rule shortcut', async (t) => {
+  const { page, button, dialog, state } = await desktopWindow(t, {
+    plan: { rules: [], proxyEnabled: false, interceptionEnabled: false },
+  })
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    api.invoke = async (op, args) => {
+      if (op !== 'connections') return invoke(op, args)
+      const [row] = await invoke(op, args)
+      return [
+        { ...row, protocol: 'udp', remote: '', remotePort: 0, state: 'bound' },
+        { ...row, path: '∗tools∗', protocol: 'udp', state: 'relayed', pid: 0, local: '', localPort: 0 },
+      ]
+    }
+  })
+  await button('Журнал').click()
+  await page.getByLabel('Протокол соединений').selectOption('udp')
+  await button('Без правила · 1').click()
+  assert.equal(await page.locator('button.group-summary').count(), 1)
+  await button('Добавить правило · draft.exe').click()
+  await dialog.getByText('C:\\Apps\\draft.exe', { exact: true }).waitFor()
+  await button('Добавить правило').click()
+  await dialog.waitFor({ state: 'hidden' })
+  const [rule] = (await state()).rules
+  assert.equal(rule.path, 'C:\\Apps\\draft.exe')
+  assert.equal(rule.target, 'proxy')
+  assert.equal(rule.protocol, undefined)
+  await page.getByText('Нет подходящих соединений').waitFor()
+  await button('Без правила · 0').click()
+  await button('Изменить правило · draft.exe').waitFor()
+})
+
+test('UDP without coverage opens the existing TCP rule for editing', async (t) => {
+  const rule = { id: 1, path: 'C:\\Apps\\draft.exe', target: 'proxy', protocol: 'tcp', enabled: true }
+  const { page, button, toggle, dialog, state } = await desktopWindow(t, {
+    plan: { rules: [rule], proxyEnabled: false, interceptionEnabled: false },
+  })
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    api.invoke = async (op, args) => {
+      if (op !== 'connections') return invoke(op, args)
+      const [row] = await invoke(op, args)
+      return [row, { ...row, protocol: 'udp', remote: '', remotePort: 0, state: 'bound' }]
+    }
+  })
+  await button('Журнал').click()
+  await button('Без правила · 1').click()
+  const group = page.locator('button.group-summary')
+  assert.match(await group.textContent(), /UDP/)
+  assert.doesNotMatch(await group.textContent(), /TCP/)
+  await button('Изменить правило · draft.exe').click()
+  const tcp = toggle('Только TCP')
+  assert.equal(await tcp.getAttribute('aria-checked'), 'true')
+  await tcp.click()
+  await button('Сохранить').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await page.getByText('Нет подходящих соединений').waitFor()
+  const { rules } = await state()
+  assert.equal(rules.length, 1)
+  assert.equal(rules[0].id, rule.id)
+  assert.equal(rules[0].protocol, undefined)
 })
 
 test('the journal pages apps independently of sockets and keeps an app open across snapshots', async (t) => {
@@ -3591,6 +3735,7 @@ test('the journal pages apps independently of sockets and keeps an app open acro
   })
   await button('Log').click()
   await button('By app').waitFor()
+  assert.equal(await page.getByLabel('Connection protocol').inputValue(), 'all')
   const groups = page.locator('button.group-summary')
   const app = groups.filter({ hasText: 'Browser.exe' })
   await app.click()

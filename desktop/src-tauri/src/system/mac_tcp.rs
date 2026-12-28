@@ -3,8 +3,9 @@
 use super::{Application, Connection};
 use crate::Result;
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::Path;
-use wirepilot::darwin;
+use wirepilot::darwin::{self, SocketRow};
 
 fn visible(exe: &Path) -> Option<&str> {
     let name = exe.file_name()?.to_str()?.to_ascii_lowercase();
@@ -62,28 +63,47 @@ pub fn applications() -> Result<Vec<Application>> {
     Ok(apps.into_values().take(2048).collect())
 }
 
+fn connection(pid: u32, path: &str, row: SocketRow) -> Connection {
+    let (protocol, local, peer, state) = match row {
+        SocketRow::Tcp(tcp) => (
+            "tcp",
+            SocketAddr::new(tcp.local, tcp.local_port),
+            Some(SocketAddr::new(tcp.remote, tcp.remote_port)),
+            if tcp.established {
+                "established"
+            } else {
+                "connecting"
+            },
+        ),
+        SocketRow::Udp { local, peer } => (
+            "udp",
+            local,
+            peer,
+            if peer.is_some() { "connected" } else { "bound" },
+        ),
+    };
+    Connection {
+        pid,
+        path: path.to_owned(),
+        protocol,
+        local: local.ip().to_string(),
+        local_port: local.port(),
+        remote: peer.map(|p| p.ip().to_string()).unwrap_or_default(),
+        remote_port: peer.map_or(0, |p| p.port()),
+        state,
+        network: if local.ip().is_loopback() {
+            "loopback"
+        } else {
+            "unknown"
+        },
+    }
+}
+
 pub fn connections() -> Result<Vec<Connection>> {
     let mut entries = Vec::new();
-    darwin::visit_tcp(|pid, image, row| {
+    darwin::visit_sockets(|pid, image, row| {
         if let Some(path) = visible(image) {
-            entries.push(Connection {
-                pid,
-                path: path.to_owned(),
-                local: row.local.to_string(),
-                local_port: row.local_port,
-                remote: row.remote.to_string(),
-                remote_port: row.remote_port,
-                state: if row.established {
-                    "established"
-                } else {
-                    "connecting"
-                },
-                network: if row.local.is_loopback() {
-                    "loopback"
-                } else {
-                    "unknown"
-                },
-            });
+            entries.push(connection(pid, path, row));
         }
         entries.len() < 2048
     })
@@ -94,6 +114,50 @@ pub fn connections() -> Result<Vec<Connection>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_bind_has_no_destination_and_tcp_keeps_its_state() {
+        let local = "[::1]:52101".parse().unwrap();
+        let peer = "[2001:db8::1]:443".parse().unwrap();
+        let path = "/Applications/Example.app";
+        let bound = connection(12, path, SocketRow::Udp { local, peer: None });
+        assert_eq!((bound.protocol, bound.state), ("udp", "bound"));
+        assert_eq!((bound.local.as_str(), bound.local_port), ("::1", 52101));
+        assert_eq!((bound.remote.as_str(), bound.remote_port), ("", 0));
+        assert_eq!(bound.network, "loopback");
+        let udp = connection(
+            12,
+            path,
+            SocketRow::Udp {
+                local,
+                peer: Some(peer),
+            },
+        );
+        assert_eq!((udp.protocol, udp.state), ("udp", "connected"));
+        assert_eq!((udp.remote.as_str(), udp.remote_port), ("2001:db8::1", 443));
+        for established in [false, true] {
+            let tcp = connection(
+                12,
+                path,
+                SocketRow::Tcp(darwin::TcpRow {
+                    local: local.ip(),
+                    local_port: local.port(),
+                    remote: peer.ip(),
+                    remote_port: peer.port(),
+                    established,
+                }),
+            );
+            assert_eq!(tcp.protocol, "tcp");
+            assert_eq!(
+                tcp.state,
+                if established {
+                    "established"
+                } else {
+                    "connecting"
+                }
+            );
+        }
+    }
 
     #[test]
     fn paths_identify_outer_bundles_or_individual_tools() {

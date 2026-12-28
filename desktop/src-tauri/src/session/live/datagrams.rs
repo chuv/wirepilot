@@ -304,8 +304,10 @@ impl Frontend {
         backend: &UdpSocket,
         dst: SocketAddrV4,
         buf: &mut [u8],
-        meter: &crate::traffic::Meter,
+        app: Option<&str>,
     ) -> io::Result<()> {
+        let meter = crate::traffic::meter(expected.provider, app);
+        let mut observer = crate::system::udp::Observer::default();
         loop {
             let outbound = tokio::select! {
                 result=self.data.readable()=>{result?;true},
@@ -408,6 +410,9 @@ impl Frontend {
                 if sent == Some(size) {
                     // packet() has validated the complete IPv4 or IPv6 header.
                     meter.add(outbound, size - if buf[3] == 1 { 10 } else { 22 });
+                    if outbound {
+                        observer.sent(app.unwrap_or_default(), &buf[..size]);
+                    }
                 }
                 let counter = match (sent == Some(size), outbound) {
                     (true, true) => &SENT,
@@ -494,12 +499,11 @@ pub(super) async fn serve(mut client: TcpStream, mut target: Target, app: Option
             drop(retired.take());
             let mut end = [0u8; 1];
             let start = std::time::Instant::now();
-            let meter = crate::traffic::meter(expected.provider, app.as_deref());
             let run = async {
                 tokio::select! {
                     biased;
                     _ = backend.control.read(&mut end) => {},
-                    _ = front.relay(&epoch,expected,&backend.data,backend.address,&mut buf,&meter) => {},
+                    _ = front.relay(&epoch,expected,&backend.data,backend.address,&mut buf,app.as_deref()) => {},
                 }
             };
             let changed = match step(&mut client, &mut target, run).await {

@@ -237,6 +237,20 @@ dialog:has(.rule-form) {
   padding: 1px 18px;
   font-size: 13px;
 }
+.journal-head .uncovered {
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+.journal-head .uncovered[aria-pressed='true'] {
+  background: #193431;
+}
+.conn-protocol {
+  color: #a4b9cb;
+}
+.conn-filters select.protocol-filter {
+  width: 124px;
+  flex: none;
+}
 .conn-filters {
   padding: 18px 0 14px;
 }
@@ -485,10 +499,16 @@ button.group-summary:hover {
   .conn-filters select {
     width: 143px;
   }
+  .journal-head {
+    flex-wrap: wrap;
+  }
 }
 @media (max-width: 595px) {
   .conn-filters .search {
     order: 1;
+    flex-basis: 100%;
+  }
+  .conn-filters .tabs {
     flex-basis: 100%;
   }
   .conn-filters select {
