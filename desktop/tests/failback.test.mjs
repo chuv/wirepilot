@@ -14,7 +14,7 @@ const failed = async () => {
   throw Error('probe_timeout')
 }
 
-test('only independent successful HTTPS rounds qualify a provider for return', async () => {
+test('return requires six consecutive independent HTTPS rounds, including after a rejected swap', async () => {
   const policy = new PriorityRecovery()
   const calls = []
   const healthy = async (args) => {
@@ -33,13 +33,21 @@ test('only independent successful HTTPS rounds qualify a provider for return', a
   })
   assert.equal(await tick(2), undefined)
   assert.equal(await tick(3, failed), undefined)
-  assert.equal(await tick(4), undefined)
-  assert.equal(await tick(5), undefined)
-  assert.equal(await tick(6), first)
-  // A rejected final swap must earn another full streak.
-  assert.equal(await tick(7), undefined)
-  assert.equal(await tick(8), undefined)
+  for (let i = 4; i < 9; i++) assert.equal(await tick(i), undefined)
   assert.equal(await tick(9), first)
+  // A rejected final swap must earn another full streak.
+  for (let i = 10; i < 15; i++) assert.equal(await tick(i), undefined)
+  assert.equal(await tick(15), first)
+})
+
+test('a failed live check interrupts every candidate streak even between rounds', async () => {
+  const policy = new PriorityRecovery()
+  const candidates = [first, provider(3), backup]
+  const tick = (n) => policy.next(candidates, live, ok, current, n * PROBE_INTERVAL)
+  for (let i = 1; i < 6; i++) assert.equal(await tick(i), undefined)
+  policy.interrupt()
+  for (let i = 6; i < 11; i++) assert.equal(await tick(i), undefined)
+  assert.equal(await tick(11), first)
 })
 
 test('neither a TCP connection nor stale, malformed or missing observations count as recovery', async () => {
@@ -48,17 +56,14 @@ test('neither a TCP connection nor stale, malformed or missing observations coun
   const tick = (value = success) =>
     policy.next(queue, live, async () => value, current, (time += PROBE_INTERVAL))
   for (const bad of [null, { method: 'tcp', ms: 5 }, { method: 'https', ms: 0 }, { ms: 1 }]) {
-    assert.equal(await tick(), undefined)
-    assert.equal(await tick(), undefined)
+    for (let i = 0; i < 5; i++) assert.equal(await tick(), undefined)
     assert.equal(await tick(bad), undefined)
   }
-  assert.equal(await tick(), undefined)
-  assert.equal(await tick(), undefined)
+  for (let i = 0; i < 5; i++) assert.equal(await tick(), undefined)
   time += 60 * 60_000
-  assert.equal(await tick(), undefined)
+  for (let i = 0; i < 5; i++) assert.equal(await tick(), undefined)
   time = 0
-  assert.equal(await tick(), undefined)
-  assert.equal(await tick(), undefined)
+  for (let i = 0; i < 5; i++) assert.equal(await tick(), undefined)
   assert.equal(await tick(), first)
 })
 
@@ -80,21 +85,19 @@ test('only usable higher priorities are checked and the first stable one wins', 
     return success
   }
   const tick = (n) => policy.next(candidates, live, check, current, n * PROBE_INTERVAL)
-  assert.equal(await tick(1), undefined)
-  assert.equal(await tick(2), undefined)
-  assert.equal(await tick(3), first)
-  assert.deepEqual(checks, [1, 7, 1, 7, 1])
-  await policy.next([backup, first], live, check, current, 4 * PROBE_INTERVAL)
-  await policy.next(candidates, { ...live, selected: 0 }, check, current, 5 * PROBE_INTERVAL)
-  assert.equal(checks.length, 5)
+  for (let i = 1; i < 6; i++) assert.equal(await tick(i), undefined)
+  assert.equal(await tick(6), first)
+  assert.deepEqual(checks, [1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1])
+  await policy.next([backup, first], live, check, current, 7 * PROBE_INTERVAL)
+  await policy.next(candidates, { ...live, selected: 0 }, check, current, 8 * PROBE_INTERVAL)
+  assert.equal(checks.length, 11)
 })
 
 test('rotating a bounded batch reaches lower reserves even when earlier providers fail', async () => {
   const policy = new PriorityRecovery()
   const candidates = [...Array.from({ length: 10 }, (_, i) => provider(10 + i)), backup]
   const checked = []
-  const attempts = []
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 9; i++) {
     const batch = []
     const winner = await policy.next(
       candidates,
@@ -108,13 +111,13 @@ test('rotating a bounded batch reaches lower reserves even when earlier provider
     )
     assert.ok(batch.length <= 3)
     checked.push(...batch)
-    attempts.push(winner?.id)
+    // The fourth batch reaches provider 19, which then needs five more passes.
+    assert.equal(winner?.id, i === 8 ? 19 : undefined)
   }
   assert.deepEqual(
     [...new Set(checked)].sort((a, b) => a - b),
     candidates.slice(0, -1).map((p) => p.id),
   )
-  assert.deepEqual(attempts, [undefined, undefined, undefined, undefined, undefined, 19])
 })
 
 test('rapid relapses get 15, 30 and at most 60 minutes off, then require a fresh streak', async () => {
@@ -128,26 +131,30 @@ test('rapid relapses get 15, 30 and at most 60 minutes off, then require a fresh
   for (const delay of [15, 30, 60, 60]) {
     policy.switched(2, 1, true, at)
     at += PROBE_INTERVAL
+    policy.interrupt()
     policy.switched(1, 2, false, at)
+    policy.interrupt()
     calls = 0
     for (let minute = 2; minute < delay; minute += 2)
       await policy.next(queue, live, check, current, at + minute * 60_000)
     assert.equal(calls, 0)
     at += Math.ceil(delay / 2) * PROBE_INTERVAL
-    assert.equal(await policy.next(queue, live, check, current, at), undefined)
-    assert.equal(await policy.next(queue, live, check, current, (at += PROBE_INTERVAL)), undefined)
-    assert.equal(await policy.next(queue, live, check, current, (at += PROBE_INTERVAL)), first)
-    assert.equal(calls, 3)
+    for (let i = 0; i < 5; i++) {
+      assert.equal(await policy.next(queue, live, check, current, at), undefined)
+      at += PROBE_INTERVAL
+    }
+    assert.equal(await policy.next(queue, live, check, current, at), first)
+    assert.equal(calls, 6)
   }
   policy.switched(2, 1, true, at)
   at += 16 * 60_000
   policy.switched(1, 2, false, at)
   await policy.next(queue, live, check, current, at + PROBE_INTERVAL)
-  assert.equal(calls, 4)
+  assert.equal(calls, 7)
 })
 
-test('a late successful trial cannot outlive a session, toggle or user edit', async () => {
-  for (const reset of [true, false]) {
+test('a late successful trial cannot outlive a session, failed live check or user edit', async () => {
+  for (const reason of ['reset', 'interrupt', 'stale']) {
     const policy = new PriorityRecovery()
     let active = true
     let calls = 0
@@ -157,18 +164,21 @@ test('a late successful trial cannot outlive a session, toggle or user edit', as
       return pending.promise
     }
     const tick = (n, check = ok) => policy.next(queue, live, check, () => active, n * PROBE_INTERVAL)
-    await tick(1)
-    await tick(2)
-    const late = tick(3, trial)
-    await tick(4, trial)
+    for (let i = 1; i < 6; i++) assert.equal(await tick(i), undefined)
+    const late = tick(6, trial)
+    await tick(7, trial)
     assert.equal(calls, 1)
-    if (reset) policy.reset()
+    if (reason === 'reset') policy.reset()
+    else if (reason === 'interrupt') policy.interrupt()
     else active = false
     pending.resolve(success)
     assert.equal(await late, undefined)
     active = true
-    assert.equal(await tick(4), undefined)
-    assert.equal(await tick(5), undefined)
-    assert.equal(await tick(6), first)
+    if (reason === 'interrupt') {
+      await tick(6.1, trial)
+      assert.equal(calls, 1)
+    }
+    for (let i = 7; i < 12; i++) assert.equal(await tick(i), undefined)
+    assert.equal(await tick(12), first)
   }
 })

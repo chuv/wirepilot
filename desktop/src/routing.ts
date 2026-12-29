@@ -118,10 +118,12 @@ export function binding(report: Reply, candidates: Provider[]) {
 type Send = (command: object) => Promise<Reply>
 
 export const PROBE_INTERVAL = 120_000
+export const CONFIRM_INTERVAL = 15_000
+export const RECOVERY_INTERVAL = 30_000
 const RELAPSE_WINDOW = 15 * 60_000
 const MAX_COOLDOWN = 60 * 60_000
 const MAX_TRIALS = 3
-const REQUIRED_SUCCESSES = 3
+const REQUIRED_SUCCESSES = 6
 
 type Trial = ReturnType<typeof endpoint> & { port: number }
 type Check = (request: { active: Trial; candidate: Trial }) => Promise<{ method: string; ms: number }>
@@ -137,17 +139,22 @@ export class PriorityRecovery {
   private generation = 0
   private running = false
 
-  reset() {
+  // A failed live check breaks the streak without forgiving recent
+  // relapses or allowing an immediate extra round.
+  interrupt() {
     this.generation++
     this.samples.clear()
+  }
+
+  reset() {
+    this.interrupt()
     this.cooldowns.clear()
     this.restored = undefined
     this.previous = undefined
   }
 
   switched(from: number, to: number, recovered: boolean, now = Date.now()) {
-    this.generation++
-    this.samples.clear()
+    this.interrupt()
     this.previous = now
     // A provider that failed soon after a return must sit out for 15, 30,
     // then 60 minutes. A healthy run clears that provider's penalty.
@@ -312,8 +319,15 @@ export async function checkRoute(
   list: Provider[],
   active: Binding,
   onBound?: (live: Binding) => void,
-  manualChange = false,
+  mode: 'check' | 'edit' | 'observe' = 'check',
 ) {
+  // A first background failure must never replace the worker, even with
+  // a different DNS configuration of the same endpoint.
+  if (mode === 'observe') {
+    if (!list[0] || !sameEndpoint(active, list[0])) throw Error('settings_changed')
+    list = list.slice(0, 1)
+  }
+  let manualChange = mode === 'edit'
   let live = active
   let failure: string | undefined
   let probeFailure: string | undefined
@@ -339,6 +353,7 @@ export async function checkRoute(
             'candidate_timeout',
             'candidate_rejected',
             'candidate_failed',
+            'candidate_busy',
             'config_rejected',
           ].includes(code)
         )
@@ -353,8 +368,8 @@ export async function checkRoute(
     try {
       // The desktop backend can verify the candidate in the same process
       // it promotes. Never repeat the HTTPS request for a confirmed switch.
-      const report =
-        replaced?.latency_ms !== undefined ? replaced : requireOk(await send({ op: 'probe', ...args }))
+      const op = mode === 'observe' ? 'observe' : 'probe'
+      const report = replaced?.latency_ms !== undefined ? replaced : requireOk(await send({ op, ...args }))
       if (report.suspended) throw Error('held')
       const ms = report.latency_ms
       if (ms === undefined || !Number.isFinite(ms) || ms < 1) throw Error('mismatch')

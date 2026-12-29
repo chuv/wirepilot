@@ -21,7 +21,7 @@ function hint(p: Pilot) {
   if (p.reviewPending) return t('Сначала подтверди порядок подключения на обзоре.')
   if (p.suspended && p.interceptionEnabled)
     return p.bridge === 'active'
-      ? t('Правила действуют. Передача приостановлена до ручной проверки HTTPS или смены сервера на обзоре.')
+      ? t('Правила действуют. Передача приостановлена до успешной проверки HTTPS.')
       : t('Для запуска перехвата проверь маршрут или смени сервер на обзоре.')
   if (p.mac && p.bridge === 'active')
     return (

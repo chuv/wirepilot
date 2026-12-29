@@ -121,18 +121,21 @@ async function desktopWindow(t, options = {}) {
     if (settings.controlledChecks) {
       let now = Date.now()
       Date.now = () => now
-      window.advance = () => {
-        now += 120000
-      }
       const { setInterval, clearInterval } = window
       window.setInterval = (callback, ms, ...args) => {
-        if (ms !== 120000) return setInterval(callback, ms, ...args)
-        window.healthTimer = callback
+        if (![15000, 30000, 120000].includes(ms)) return setInterval(callback, ms, ...args)
+        window.healthMs = ms
+        window.healthTimer = () => {
+          now += ms
+          callback()
+        }
         return 2147483640
       }
       window.clearInterval = (id) => {
-        if (id === 2147483640) window.healthTimer = undefined
-        else clearInterval(id)
+        if (id === 2147483640) {
+          window.healthTimer = undefined
+          window.healthMs = undefined
+        } else clearInterval(id)
       }
     }
     if (settings.updater) {
@@ -444,7 +447,9 @@ async function desktopWindow(t, options = {}) {
             if (c.op === 'replace' && window.rebind) throw 'bridge_rebind_failed'
             if (c.op === 'replace' && settings.confirmed) return { ...status(), latency_ms: 31 }
             return status()
+          case 'observe':
           case 'probe':
+            if (c.op === 'observe' && window.suspended) throw 'profile_offline'
             if (
               c.provider !== route?.provider ||
               c.selected !== route.selected ||
@@ -455,7 +460,7 @@ async function desktopWindow(t, options = {}) {
             )
               throw 'probe_mismatch'
             if (window.probes.length) {
-              if (settings.hold) window.suspended = true
+              if (settings.hold && c.op === 'probe') window.suspended = true
               throw window.probes.shift()
             }
             window.suspended = false
@@ -526,6 +531,17 @@ async function desktopWindow(t, options = {}) {
     await page.locator('.hero-top').filter({ hasText: 'Подключено' }).waitFor()
   }
   return { ...ui, calls, state, activate }
+}
+
+async function healthTick(page, ms, failure) {
+  await page.waitForFunction((ms) => window.healthMs === ms, ms)
+  await page.evaluate(async (error) => {
+    if (error) window.probes.push(error)
+    const before = window.calls.length
+    window.healthTimer()
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    if (window.calls.length <= before) throw Error('missed health check')
+  }, failure)
 }
 
 const release = { version: '90.1.0', size: 4194304 }
@@ -2132,7 +2148,7 @@ test('automatic resolver fallback is reported by the backend and never changes t
   assert.match(await button('Проверить маршрут').textContent(), /31 мс/)
 })
 
-test('an initial DNS failure holds delivery until manual repair and uses the verified replacement without probing twice', async (t) => {
+test('manual DNS repair before the startup retry uses the verified replacement without probing twice', async (t) => {
   const { page, button, dialog, state, calls } = await desktopWindow(t, {
     confirmed: true,
     hold: true,
@@ -2193,13 +2209,18 @@ test('manual DNS rejection leaves live outputs and previous binding intact until
   assert.deepEqual((await state()).route, [2, 1])
 })
 
-test('suspended status retains the listener and rules until a manual probe resumes delivery', async (t) => {
+test('a manual check can recover a lost worker before the next scheduled retry', async (t) => {
   const { page, button, toggle, activate, calls, state } = await desktopWindow(t, {
     confirmed: true,
     hold: true,
   })
   await activate()
   const plan = await state()
+  await page.evaluate(() => {
+    window.suspended = true
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.getByText('Передача приостановлена', { exact: true }).waitFor()
   await page.evaluate(() => {
     window.probes.push('probe_dns')
     window.preflight.push('candidate_timeout')
@@ -2815,10 +2836,10 @@ test('a Cisco transition checks an active auto-resolved hostname once, but never
     await toggle('Туннель Cisco').click()
     await button('Отключить').click()
     await page.waitForFunction(() => window.calls.some((c) => c.op === 'cisco_set'))
-    if (autoName) await page.waitForFunction(() => window.calls.filter((c) => c.op === 'probe').length === 2)
+    if (autoName) await page.waitForFunction(() => window.calls.some((c) => c.op === 'observe'))
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
     await page.waitForTimeout(100)
-    assert.equal((await calls()).filter((c) => c.op === 'probe').length, autoName ? 2 : 1)
+    assert.equal((await calls()).filter((c) => c.op === 'observe').length, autoName ? 1 : 0)
   }
 })
 
@@ -2841,7 +2862,7 @@ test('controller error samples only trigger an extra HTTPS check after recent ch
       { seconds, counter, pid },
     )
   }
-  const probes = async () => (await calls()).filter((c) => c.op === 'probe').length
+  const probes = async () => (await calls()).filter((c) => ['probe', 'observe'].includes(c.op)).length
   await sample(0, 100)
   await sample(8, 101)
   await sample(8, 102)
@@ -2849,7 +2870,7 @@ test('controller error samples only trigger an extra HTTPS check after recent ch
   await sample(8, 103)
   assert.equal(await probes(), 1)
   await sample(8, 104)
-  await page.waitForFunction(() => window.calls.filter((c) => c.op === 'probe').length === 2)
+  await page.waitForFunction(() => window.calls.some((c) => c.op === 'observe'))
   await sample(8, 180)
   await sample(80, 180)
   await sample(8, 200, 45)
@@ -2857,57 +2878,169 @@ test('controller error samples only trigger an extra HTTPS check after recent ch
   assert.equal(await probes(), 2)
 })
 
-test('live checks run on a 120 second timer and suspend after the last failed route until manual retry', async (t) => {
-  const { page, button, toggle, activate, calls } = await desktopWindow(t, {
-    plan: { proxyEnabled: false, interceptionEnabled: false },
-  })
-  await page.evaluate(() => {
-    const interval = window.setInterval
-    const clear = window.clearInterval
-    window.setInterval = (cb, ms, ...args) => {
-      if (ms === 120000) {
-        window.timer = cb
-        return 2147483640
-      }
-      return interval(cb, ms, ...args)
-    }
-    window.clearInterval = (id) => {
-      if (id === 2147483640) {
-        window.timer = undefined
-        return
-      }
-      clear(id)
-    }
-  })
-  await button('Разрешить').click()
+test('a transient automatic failure keeps the active route, listener and interception in place', async (t) => {
+  const { page, activate, button, toggle, calls, state } = await desktopWindow(t, { controlledChecks: true })
   await activate()
-  await page.waitForFunction(() => !!window.timer)
-  await page.evaluate(() => {
-    window.probes.push('probe_rejected')
-    window.timer()
-  })
-  await page.getByText('Работает резерв').waitFor()
+  const original = await state()
+  await healthTick(page, 120000, 'probe_failed')
+  await page.getByText('Повторная проверка через 15 с').waitFor()
+  assert.equal(await button('Проверить маршрут').innerText(), 'Повторить HTTPS')
+  assert.ok(await button('Проверить маршрут').isEnabled())
+  assert.equal((await calls()).at(-1).op, 'observe')
+  await toggle('Возврат к приоритетному провайдеру').click()
+  assert.equal(await page.locator('.hero-top').innerText(), 'Повторная проверка через 15 с')
+  await healthTick(page, 15000)
+  await activate()
+  await page.waitForFunction(() => window.healthMs === 120000)
   assert.deepEqual(
     (await calls()).map((c) => c.op),
-    ['start', 'probe', 'publish', 'probe', 'replace', 'probe'],
+    ['start', 'probe', 'publish', 'apply', 'observe', 'probe'],
   )
-  await page.waitForFunction(() => !!window.timer)
-  await page.evaluate(() => {
-    window.probes.push('probe_dns')
-    window.timer()
+  assert.deepEqual(await page.evaluate(() => window.changes), [])
+  assert.deepEqual(await state(), { ...original, autoReturn: false })
+})
+
+test('exhaustion retries the active route and backups automatically, even above the last backup', async (t) => {
+  const { page, button, activate, calls, state } = await desktopWindow(t, {
+    controlledChecks: true,
+    confirmed: true,
+    three: true,
+    plan: { autoReturn: false },
+    providerOptions: [{}, { paused: true }],
   })
-  await page
-    .locator('.port-tip')
-    .filter({ hasText: /разрешить имя/ })
-    .waitFor()
-  await page.waitForFunction(() => !window.timer)
-  await button('Проверить маршрут').click()
-  await page.waitForFunction(() => !!window.timer)
+  await activate()
+  const original = await state()
+  await healthTick(page, 120000, 'probe_rejected')
+  await healthTick(page, 15000, 'probe_timeout')
+  await page.locator('.hero-target').filter({ hasText: 'Reserve' }).waitFor()
+  await healthTick(page, 120000, 'probe_dns')
+  await healthTick(page, 15000, 'probe_dns')
+  const tip = page.locator('.port-tip').filter({ hasText: /разрешить имя/ })
+  assert.match(await tip.innerText(), /повторит проверку через 30 с/)
+  await page.evaluate(() => window.preflight.push('candidate_timeout'))
+  await healthTick(page, 30000, 'probe_timeout')
+  await page.getByText('Маршрут недоступен', { exact: true }).waitFor()
+  await healthTick(page, 30000, 'probe_failed')
+  await activate()
+  assert.deepEqual(
+    (await calls()).slice(4).map((c) => [c.op, c.provider]),
+    [
+      ['observe', 1],
+      ['probe', 1],
+      ['replace', 3],
+      ['observe', 3],
+      ['probe', 3],
+      ['probe', 3],
+      ['replace', 1],
+      ['probe', 3],
+      ['replace', 1],
+    ],
+  )
+  assert.deepEqual(await state(), original)
+  assert.deepEqual(await page.evaluate(() => window.trials), [])
+  assert.deepEqual(await page.evaluate(() => window.changes), [{ recovered: false }, { recovered: false }])
+  assert.equal(await page.locator('.address span').textContent(), '127.0.0.1:2317')
+})
+
+test('a held startup retries without publishing until the selected exit is healthy', async (t) => {
+  const { page, activate, calls } = await desktopWindow(t, {
+    controlledChecks: true,
+    hold: true,
+    plan: { route: [1] },
+    initialFailures: ['probe_timeout', 'probe_failed'],
+  })
+  await page.getByText('Передача приостановлена', { exact: true }).waitFor()
+  await healthTick(page, 30000)
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'probe'],
+  )
+  await healthTick(page, 30000)
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'probe', 'probe', 'publish', 'apply'],
+  )
+})
+
+test('a hidden Mac window can recover a lost engine without status polling', async (t) => {
+  const { page, activate, calls } = await desktopWindow(t, {
+    controlledChecks: true,
+    mac: { interception: true },
+    plan: { interceptionEnabled: false },
+  })
+  await activate()
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('wirepilot-visibility', { detail: false }))
+  })
+  await page.waitForFunction(() => ![...window.intervals.values()].includes(8000))
+  await page.evaluate(() => {
+    window.suspended = true
+  })
+  await healthTick(page, 120000)
+  await page.getByText('Передача приостановлена', { exact: true }).waitFor()
+  await healthTick(page, 30000)
+  await activate()
+  assert.deepEqual(
+    (await calls()).map((c) => c.op),
+    ['start', 'probe', 'publish', 'observe', 'probe'],
+  )
+})
+
+test('manual selection and ending the session cancel earlier automatic checks', async (t) => {
+  const { page, button, activate, calls } = await desktopWindow(t, {
+    controlledChecks: true,
+    confirmed: true,
+  })
+  await activate()
+  await healthTick(page, 120000, 'probe_timeout')
+  await page.waitForFunction(() => window.healthMs === 15000)
+  await page.evaluate(() => {
+    window.staleCheck = window.healthTimer
+  })
+  await page.getByLabel('Основной провайдер').selectOption('2')
+  await page.locator('.hero-target').filter({ hasText: 'Backup' }).waitFor()
+  await page.waitForFunction(() => window.healthMs === 120000)
+  const afterSelection = await calls()
+  await page.evaluate(() => window.staleCheck())
+  assert.deepEqual(await calls(), afterSelection)
+  await healthTick(page, 120000, 'probe_failed')
+  await page.evaluate(() => window.preflight.push('candidate_failed'))
+  await healthTick(page, 15000, 'probe_failed')
+  await page.waitForFunction(() => window.healthMs === 30000)
+  await page.evaluate(() => {
+    window.staleCheck = window.healthTimer
+  })
   await button('Настройки').click()
   await button('Завершить сессию').click()
   await button('Завершить').click()
-  await page.waitForFunction(() => !window.timer)
+  await page.waitForFunction(() => !window.healthTimer)
+  await page.evaluate(() => window.staleCheck())
   assert.equal((await calls()).at(-1).op, 'quit')
+})
+
+test('a busy WireGuard pair is skipped automatically but a manual switch preserves the current route', async (t) => {
+  const { page, activate, calls, state } = await desktopWindow(t, {
+    controlledChecks: true,
+    confirmed: true,
+    three: true,
+  })
+  await activate()
+  const initial = await state()
+  await page.evaluate(() => window.preflight.push('candidate_busy', 'candidate_busy'))
+  await page.getByLabel('Основной провайдер').selectOption('2')
+  await page
+    .locator('.switch-failure')
+    .filter({ hasText: /Пара ключей WireGuard/ })
+    .waitFor()
+  assert.deepEqual(await state(), initial)
+  await healthTick(page, 120000, 'probe_timeout')
+  await healthTick(page, 15000, 'probe_timeout')
+  await page.locator('.hero-target').filter({ hasText: 'Reserve' }).waitFor()
+  assert.deepEqual(
+    (await calls()).filter((c) => c.op === 'replace').map((c) => c.provider),
+    [2, 2, 3],
+  )
 })
 
 test('priority applies to all proxy rules. Direct assignments and disabled rows survive switches', async (t) => {
@@ -4359,22 +4492,9 @@ for (const mac of [false, true])
     const changes = () => page.evaluate(() => window.changes)
     const trials = () => page.evaluate(() => window.trials)
     const tick = async (failure = false) => {
-      await page.waitForFunction(() => !!window.healthTimer)
-      await page.evaluate((fail) => {
-        const timer = window.healthTimer
-        window.advance()
-        if (fail) window.probes.push('probe_timeout')
-        const count = window.calls.length
-        timer()
-        return new Promise((resolve, reject) =>
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() =>
-              window.calls.length > count ? resolve() : reject(new Error('missed health check')),
-            ),
-          ),
-        )
-      }, failure)
-      await page.waitForFunction(() => !!window.healthTimer)
+      await healthTick(page, 120000, failure ? 'probe_timeout' : undefined)
+      if (failure) await healthTick(page, 15000, 'probe_timeout')
+      await page.waitForFunction(() => window.healthMs === 120000)
     }
     await tick(true)
     await page.getByText('Работает резерв').waitFor()
@@ -4394,14 +4514,15 @@ for (const mac of [false, true])
     assert.equal((await trials()).length, 2)
     assert.equal((await state()).autoReturn, false)
     await setting.click()
-    await tick()
+    for (let i = 0; i < 4; i++) await tick()
     assert.equal((await changes()).length, 1)
     await tick()
+    assert.equal((await calls()).filter((c) => c.op === 'replace').length, 1)
     await page.evaluate(() => window.preflight.push('candidate_timeout'))
     await tick()
     await page.getByText('Работает резерв').waitFor()
     assert.equal((await changes()).length, 1)
-    for (let i = 0; i < 3; i++) await tick()
+    for (let i = 0; i < 6; i++) await tick()
     await page.waitForFunction(() => window.changes.length === 2)
     assert.deepEqual(await changes(), [{ recovered: false }, { recovered: true }])
     assert.deepEqual((await state()).route, initial.route)

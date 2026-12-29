@@ -551,6 +551,7 @@ impl Selection {
 enum Request {
     Start(Selection),
     Replace(Selection),
+    Observe(Selection),
     Probe(Selection),
     Publish { port: u16 },
     Unpublish {},
@@ -818,15 +819,34 @@ impl Session {
         self.suspended = false;
         self.report()
     }
-    fn promote(&mut self, path: &Path, selection: Selection, replacing: bool) -> Result<Value> {
+    fn prepare(
+        &mut self,
+        path: &Path,
+        selection: &Selection,
+        replacing: bool,
+    ) -> Result<(Route, u64)> {
         let profile = crate::imports::read_node(path, &selection.source, selection.selected)
             .map_err(|_| "missing_source")?;
         let bundle = self.bundle.as_ref().ok_or("profile_offline")?;
-        let _lease = ProbeLease::reserve(wireguard_id(&profile))?;
-        let (next, ms) = match candidate(bundle, &profile, &selection, &mut self.observation) {
+        // A failed health check can leave the current tunnel carrying traffic.
+        // Its peer must never roam to the trial worker's UDP port.
+        let active = self.route.as_ref().and_then(|route| route.wg_id);
+        let _lease = recovery_lease(active, wireguard_id(&profile)).map_err(|_| {
+            if replacing {
+                "candidate_busy"
+            } else {
+                "probe_busy"
+            }
+        })?;
+        candidate(bundle, &profile, selection, &mut self.observation)
+    }
+    fn promote(&mut self, path: &Path, selection: Selection, replacing: bool) -> Result<Value> {
+        let (next, ms) = match self.prepare(path, &selection, replacing) {
             Ok(r) => r,
             Err(error) => {
-                if !replacing {
+                // Initial startup and recovery from a lost worker have no
+                // previous exit. A rejected DNS retry or backup can keep it.
+                if !replacing && self.route.is_none() {
                     self.hold()?;
                 }
                 return Err(if replacing {
@@ -862,44 +882,79 @@ impl Session {
         result["latency_ms"] = json!(ms);
         Ok(result)
     }
-    fn probe(&mut self, path: &Path, selection: Selection) -> Result<Value> {
-        self.current()?;
-        if self.selection.as_ref() != Some(&selection) {
+    fn failed_measurement(
+        &mut self,
+        error: &'static str,
+        sample: Result<Option<EngineError>>,
+        auto_name: bool,
+    ) -> Result<Value> {
+        // An unreachable website is not evidence that the worker died. Only
+        // loss of its verified listener or manager invalidates live streams.
+        let Ok(sample) = sample else {
+            self.hold()?;
+            return Err("profile_offline");
+        };
+        self.observation.sample = sample;
+        let category = self
+            .observation
+            .sample
+            .as_ref()
+            .map(|s| s.category.as_str());
+        Err(if auto_name {
+            probe_cause(error, category)
+        } else {
+            error
+        })
+    }
+    fn check_selection(&mut self, selection: &Selection) -> Result<()> {
+        if let Err(error) = self.current() {
+            if self.route.is_some() {
+                self.hold()?;
+            }
+            return Err(error);
+        }
+        if self.selection.as_ref() != Some(selection) {
             return Err("settings_changed");
         }
-        let Some(route) = self.route.as_mut() else {
-            return self.promote(path, selection, false);
-        };
+        Ok(())
+    }
+    // The first automatic check has no vault access. It can neither restart
+    // an idle route nor replace a live worker, even on a DNS failure.
+    fn observe(&mut self, selection: &Selection) -> Result<Value> {
+        self.check_selection(selection)?;
+        let route = self.route.as_mut().ok_or("profile_offline")?;
         match route.measure(&mut self.observation.detail) {
             Ok(ms) => Ok(json!({"ok":true,"latency_ms":ms})),
             Err(e) => {
-                self.observation.sample = route.sample().ok().flatten();
-                // Here the only DNS request issued locally by the engine is
-                // for its own server. No DNS from redirected apps is hijacked.
-                // A failed HTTPS check is still required; an isolated engine
-                // log line cannot trigger a new connection.
-                let category = self
-                    .observation
-                    .sample
-                    .as_ref()
-                    .map(|s| s.category.as_str());
-                if route.auto_name && probe_cause(e, category) == "probe_dns" {
-                    self.observation.fallback = true;
-                    let result = self.promote(path, selection, false);
-                    if result.is_err() && self.route.is_some() {
-                        self.hold()?;
-                    }
-                    return result;
-                }
-                if matches!(
-                    e,
-                    "probe_timeout" | "probe_failed" | "probe_rejected" | "profile_offline"
-                ) {
-                    self.hold()?;
-                }
-                Err(e)
+                let sample = if e == "profile_offline" {
+                    Err(e)
+                } else {
+                    route.sample()
+                };
+                let auto_name = route.auto_name;
+                self.failed_measurement(e, sample, auto_name)
             }
         }
+    }
+    fn probe(&mut self, path: &Path, selection: Selection) -> Result<Value> {
+        if self.route.is_none() {
+            self.check_selection(&selection)?;
+        } else {
+            // A DNS retry of the active WireGuard endpoint would run a
+            // second tunnel with the same keys. Let failover try a backup.
+            match self.observe(&selection) {
+                Err("probe_dns")
+                    if self
+                        .route
+                        .as_ref()
+                        .is_some_and(|route| route.auto_name && route.wg_id.is_none()) =>
+                {
+                    self.observation.fallback = true;
+                }
+                result => return result,
+            }
+        }
+        self.promote(path, selection, false)
     }
 
     #[cfg(windows)]
@@ -974,18 +1029,19 @@ impl Session {
     ) -> Result<Value> {
         let op = match command["op"].as_str() {
             Some(
-                name @ ("start" | "replace" | "status" | "probe" | "publish" | "unpublish" | "stop"
-                | "apply" | "sync_rules" | "toggle" | "move" | "bridge_status" | "recover"
-                | "release" | "quit"),
+                name @ ("start" | "replace" | "status" | "observe" | "probe" | "publish"
+                | "unpublish" | "stop" | "apply" | "sync_rules" | "toggle" | "move"
+                | "bridge_status" | "recover" | "release" | "quit"),
             ) => name.to_owned(),
             _ => return Err("invalid_request"),
         };
         let selection = serde_json::from_value::<Request>(command.clone())
             .ok()
             .and_then(|req| match req {
-                Request::Start(s) | Request::Replace(s) | Request::Probe(s) => {
-                    Some((s.provider, s.selected))
-                }
+                Request::Start(s)
+                | Request::Replace(s)
+                | Request::Observe(s)
+                | Request::Probe(s) => Some((s.provider, s.selected)),
                 _ => None,
             })
             .or_else(|| self.selection.as_ref().map(|s| (s.provider, s.selected)));
@@ -1142,6 +1198,7 @@ impl Session {
             }
             Request::Start(s) => self.connect(path, s, false),
             Request::Replace(s) => self.connect(path, s, true),
+            Request::Observe(s) => self.observe(&s),
             Request::Probe(s) => self.probe(path, s),
             Request::Status {} => self.status(),
             Request::Stop { port } => {
@@ -1476,6 +1533,107 @@ mod tests {
         s.system_dns = false;
         s.secure_dns = true;
         assert!(!s.should_retry_dns(&public, "probe_dns", false));
+    }
+
+    #[test]
+    fn an_unhealthy_probe_with_a_confirmed_worker_never_suspends_delivery() {
+        let mut session = Session {
+            selection: Some(manual_trial().0),
+            ..Session::default()
+        };
+        for error in [
+            "probe_timeout",
+            "probe_failed",
+            "probe_rejected",
+            "probe_dns",
+            "probe_unavailable",
+        ] {
+            let sample = EngineError {
+                category: "eof".into(),
+                count: 4,
+            };
+            assert_eq!(
+                session.failed_measurement(error, Ok(Some(sample)), false),
+                Err(error)
+            );
+            assert_eq!(session.observation.sample.as_ref().unwrap().count, 4);
+            assert!(!session.suspended && !session.observation.held);
+            assert!(!session.observation.promoted && !session.observation.fallback);
+            assert!(session.using_source("synthetic"));
+        }
+    }
+
+    #[test]
+    fn observation_reports_a_dns_error_without_requesting_a_new_worker() {
+        let mut session = Session::default();
+        let sample = || {
+            Ok(Some(EngineError {
+                category: "dns_timeout".into(),
+                count: 1,
+            }))
+        };
+        assert_eq!(
+            session.failed_measurement("probe_failed", sample(), false),
+            Err("probe_failed")
+        );
+        assert_eq!(
+            session.failed_measurement("probe_rejected", sample(), true),
+            Err("probe_rejected")
+        );
+        assert_eq!(
+            session.failed_measurement("probe_timeout", sample(), true),
+            Err("probe_dns")
+        );
+        assert!(!session.observation.fallback && !session.observation.promoted);
+        assert!(!session.suspended && !session.observation.held);
+    }
+
+    #[test]
+    fn observation_requires_an_existing_exit_and_rejects_inline_profiles() {
+        let mut cmd =
+            json!({"op":"observe","provider":1,"port":2316,"source":"synthetic","selected":0});
+        let mut session = Session::default();
+        assert_eq!(
+            session.request(cmd.clone(), Path::new("")),
+            Err("profile_offline")
+        );
+        assert!(!session.observation.held && !session.observation.promoted);
+        cmd["profile"] = json!({});
+        assert_eq!(session.request(cmd, Path::new("")), Err("invalid_request"));
+    }
+
+    #[test]
+    fn losing_the_worker_holds_delivery_even_during_a_probe() {
+        for failure in ["profile_offline", "pipe_failed", "invalid_report"] {
+            let mut session = Session::default();
+            assert_eq!(
+                session.failed_measurement("probe_timeout", Err(failure), true),
+                Err("profile_offline")
+            );
+            assert!(session.suspended && session.observation.held);
+            assert!(!session.observation.fallback);
+        }
+    }
+
+    #[test]
+    fn startup_without_a_verified_exit_stays_held_when_preparation_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (selection, _) = manual_trial();
+        let mut session = Session {
+            selection: Some(selection.clone()),
+            ..Session::default()
+        };
+        assert_eq!(
+            session.promote(dir.path(), selection.clone(), false),
+            Err("missing_source")
+        );
+        assert!(session.suspended && session.observation.held);
+        assert!(session.using_source("synthetic"));
+        assert_eq!(
+            session.promote(dir.path(), selection, true),
+            Err("missing_source")
+        );
+        assert!(session.suspended && session.using_source("synthetic"));
     }
 
     #[test]

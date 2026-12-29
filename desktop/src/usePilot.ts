@@ -45,6 +45,8 @@ import {
   ProbeWindow,
   PriorityRecovery,
   PROBE_INTERVAL,
+  CONFIRM_INTERVAL,
+  RECOVERY_INTERVAL,
   type Binding,
   type Reply,
 } from './routing'
@@ -258,7 +260,8 @@ const messages: Record<string, Message> = {
   probe_failed: 'Не удалось подтвердить соединение через прокси.',
   probe_dns: 'Не удалось разрешить имя при проверке HTTPS.',
   engine_probe_failed: 'Ядро не смогло подтвердить доступность сервера.',
-  held: 'Передача через сервер приостановлена до ручной проверки или смены сервера.',
+  held: 'Передача через сервер приостановлена до успешной проверки.',
+  candidate_busy: 'Пара ключей WireGuard уже используется. Выбери другой сервер.',
   relay_tcp_dead:
     'TCP-порт 34010 остался занят после завершения процесса. Повтори попытку через несколько секунд.',
   relay_tcp_denied: 'Windows не разрешила открыть TCP-порт 34010.',
@@ -293,11 +296,14 @@ export function problem(error: unknown) {
 type Fault = { cause: string; detail?: string }
 const hasProxyRules = (c: Config) => c.rules.some((r) => r.enabled && r.target === 'proxy')
 
-function fromActive(plan: Config, id: number) {
+function fromActive(plan: Config, id: number, retryAll = false) {
   const queue = availableProviders(plan)
   const index = queue.findIndex((p) => p.id === id)
   if (index < 0) throw Error(plan.providers.find((p) => p.id === id)?.paused ? 'provider_paused' : 'mismatch')
-  return queue.slice(index)
+  // Once the normal backup list is exhausted, a previously failed
+  // higher-priority route may be the only one that has recovered.
+  const remaining = queue.slice(index)
+  return retryAll ? remaining.concat(queue.slice(0, index)) : remaining
 }
 
 function publicPort(report: Reply, plan: Config) {
@@ -387,6 +393,7 @@ export function usePilot(mode: Mode, env: Environment) {
   )
   const [candidate, setCandidate] = useState<number | null>(mode === 'demo' ? BASE_PORT : null)
   const [delay, setDelay] = useState<number | null>()
+  const [confirming, setConfirming] = useState(false)
   const [routeProblem, setRouteProblem] = useState('')
   const [suspended, setSuspended] = useState(false)
   const [dnsFallback, setDnsFallback] = useState(false)
@@ -415,6 +422,7 @@ export function usePilot(mode: Mode, env: Environment) {
   const [fault, setFault] = useState<Fault>()
   const commandFailure = useRef<string | undefined>(undefined)
   const recordFault = useCallback((error: unknown) => {
+    setConfirming(false)
     recovery.current.reset()
     const observed = errorCode(error)
     const command = commandFailure.current
@@ -534,7 +542,10 @@ export function usePilot(mode: Mode, env: Environment) {
   const checks = useRef(new ProbeWindow())
   const autoDns = useRef(false)
   const trackDelivery = useCallback((report: Reply) => {
-    if (report.suspended) recovery.current.reset()
+    if (report.suspended) {
+      setConfirming(false)
+      recovery.current.interrupt()
+    }
     autoDns.current = report.auto_dns === true
     setSuspended(report.suspended === true)
     setDnsFallback(report.dns_fallback === true)
@@ -543,12 +554,13 @@ export function usePilot(mode: Mode, env: Environment) {
     (command: object) => {
       const reply = pending.current.then(async () => {
         const op = 'op' in command ? command.op : undefined
+        const measuring = op === 'probe' || op === 'observe'
         try {
           const report = await invoke<Reply>('core_request', { command })
           if (
             desktop &&
             report.ok &&
-            (op === 'replace' || op === 'probe' || op === 'start' || op === 'quit' || op === 'stop')
+            (op === 'replace' || measuring || op === 'start' || op === 'quit' || op === 'stop')
           ) {
             trackDelivery(report)
             if (op === 'replace' && report.latency_ms !== undefined) checks.current.checked()
@@ -556,7 +568,7 @@ export function usePilot(mode: Mode, env: Environment) {
           }
           return report
         } finally {
-          if (op === 'probe') checks.current.checked()
+          if (measuring) checks.current.checked()
         }
       })
       pending.current = reply.then(
@@ -608,8 +620,9 @@ export function usePilot(mode: Mode, env: Environment) {
       previous.providers !== next.providers ||
       previous.route !== next.route ||
       previous.autoReturn !== next.autoReturn
-    )
+    ) {
       recovery.current.reset()
+    }
     lastPlan.current = next
     setConfig(next)
   }
@@ -673,6 +686,7 @@ export function usePilot(mode: Mode, env: Environment) {
         setPublished(publicPort(report, config))
         trackDelivery(report)
         if (!sameBinding(live, active)) {
+          setConfirming(false)
           setLive(active)
           setDelay(undefined)
         }
@@ -898,7 +912,7 @@ export function usePilot(mode: Mode, env: Environment) {
     list: Provider[],
     active: Binding,
     plan?: Config,
-    intent: 'normal' | 'silent' | 'return' = 'normal',
+    intent: 'normal' | 'silent' | 'return' | 'observe' = 'normal',
   ) {
     let save = plan
     let acknowledged: Binding | undefined
@@ -907,7 +921,7 @@ export function usePilot(mode: Mode, env: Environment) {
         send,
         // Recovery can promote only the exact endpoint that passed its
         // consecutive trials. Rollback and relay repair also use fixed nodes.
-        intent === 'return' ? list : list.flatMap(initialChoices),
+        intent === 'return' || intent === 'observe' ? list : list.flatMap(initialChoices),
         active,
         (confirmed) => {
           // Keep the plan and PID-backed assignment together even when the
@@ -925,12 +939,20 @@ export function usePilot(mode: Mode, env: Environment) {
             setDelay(undefined)
           }
         },
-        !!plan,
+        plan ? 'edit' : intent === 'observe' ? 'observe' : 'check',
       )
       const { live: confirmed, ms } = result
+      if (ms === null) recovery.current.interrupt()
+      if (intent === 'observe' && ms === null) {
+        // Keep serving the existing route and release the UI lock between
+        // attempts. Only the confirmation round is allowed to try backups.
+        setConfirming(true)
+        return result
+      }
       // The final replace can reject a candidate that just went offline.
       // In that case the active route is still healthy and untouched.
       if (intent === 'return' && !acknowledged) return result
+      setConfirming(false)
       setDelay(ms)
       const reason =
         ms === null ? [result.probeFailure, result.failure].filter(Boolean).map(problem).join(' ') : ''
@@ -956,10 +978,13 @@ export function usePilot(mode: Mode, env: Environment) {
               t('мс'),
           )
       }
-      if (ms === null) notify(reason || t('Проверка не прошла. Резервных провайдеров больше нет.'), true)
-      else if (
+      const silent = intent === 'silent' || intent === 'observe'
+      if (ms === null) {
+        if (!silent || delay !== null)
+          notify(reason || t('Проверка не прошла. Резервных провайдеров больше нет.'), true)
+      } else if (
         (!provider?.initialAlternatives || !confirmed.selected) &&
-        (intent !== 'silent' || confirmed.id !== active.id)
+        (!silent || confirmed.id !== active.id)
       )
         notify(name + (' ' + t('· HTTPS через прокси за') + ' ') + ms + (' ' + t('мс')))
       if (desktop && !plan && ms !== null && confirmed.id !== active.id) {
@@ -970,6 +995,7 @@ export function usePilot(mode: Mode, env: Environment) {
       }
       return result
     } catch (e) {
+      recovery.current.interrupt()
       const code = e instanceof Error ? e.message : e
       if (desktop && plan && !acknowledged && list[0] && errorCode(e).startsWith('candidate_')) {
         setRejected({
@@ -1003,7 +1029,18 @@ export function usePilot(mode: Mode, env: Environment) {
             setLive(confirmed)
           }
         }
-      } else if (acknowledged) setDelay(undefined)
+      } else if (acknowledged) {
+        setConfirming(false)
+        if (delay !== null) setDelay(undefined)
+        // macOS stops polling status while the window is hidden. A failed
+        // measurement can have detached a dead engine even if stopping its
+        // manager also failed, so read the actual delivery state now.
+        const report = await send({ op: 'status' }).catch(() => undefined)
+        if (report?.ok && report.suspended && sameBinding(binding(report, list), acknowledged)) {
+          trackDelivery(report)
+          setRouteProblem(problem(e))
+        }
+      }
       throw e
     }
   }
@@ -1097,6 +1134,7 @@ export function usePilot(mode: Mode, env: Environment) {
     const report = requireOk(await send({ op: 'stop', port: live.port }))
     if (report.listeners?.length || report.public_port !== undefined) throw Error('mismatch')
     setLive(undefined)
+    setConfirming(false)
     setPublished(undefined)
     setDelay(undefined)
   }
@@ -1174,7 +1212,10 @@ export function usePilot(mode: Mode, env: Environment) {
     if (!desktop || ciscoBusy || busy || cisco?.connected === undefined) return
     const changed = previousCisco.current !== undefined && previousCisco.current !== cisco.connected
     previousCisco.current = cisco.connected
-    if (changed) recovery.current.reset()
+    if (changed) {
+      setConfirming(false)
+      recovery.current.reset()
+    }
     if (changed && cisco.connected && holdInterception.current && bridge === 'off') {
       holdInterception.current = false
       setStartupProblem('')
@@ -1186,22 +1227,29 @@ export function usePilot(mode: Mode, env: Environment) {
         return
       }
     }
-    if (changed && online && !suspended && autoDns.current) void probe(true)
+    if (changed && online && !suspended && autoDns.current) void probe('signal')
   }, [desktop, cisco?.connected, ciscoBusy, busy, online, suspended, bridge])
   useEffect(() => {
     const policy = recovery.current
     return () => policy.reset()
-  }, [desktop, !!live, reviewPending, delay === null])
-  async function probe(silent = false, periodic = false) {
+  }, [desktop, !!live, reviewPending])
+  async function probe(trigger: 'manual' | 'periodic' | 'signal' | 'confirm' | 'retry' = 'manual') {
     if (!desktop || !live || ciscoBusy || bridge === 'fault' || pausedLive || reviewPending) return
     const expected = version.current + 1
     let healthy = false
     const success = await perform('probe', async () => {
-      const result = await verify(fromActive(config, live.id), live, undefined, silent ? 'silent' : 'normal')
+      const retry = suspended || delay === null
+      const observe = !retry && (trigger === 'periodic' || trigger === 'signal')
+      const result = await verify(
+        fromActive(config, live.id, retry),
+        live,
+        undefined,
+        observe ? 'observe' : trigger === 'manual' ? 'normal' : 'silent',
+      )
       healthy = result.ms !== null && sameBinding(result.live, live)
-      if (result.ms !== null && (!silent || delay === null)) await enable(config, result.live)
+      if (result.ms !== null && (trigger === 'manual' || retry)) await enable(config, result.live)
     })
-    if (success && healthy && periodic && autoReturn) {
+    if (success && healthy && trigger === 'periodic' && autoReturn) {
       // Isolated tests neither own the session lock nor delay user actions.
       // Discard their observations if another operation took precedence.
       const current = () =>
@@ -1226,24 +1274,35 @@ export function usePilot(mode: Mode, env: Environment) {
   useEffect(() => {
     // Transport errors can also be server-specific. Only a separate, failed
     // HTTPS check may trigger failover, never a socket error on its own.
-    if (unhealthy && desktop && online && !busy && !ciscoBusy && !suspended) void probe(true)
+    if (unhealthy && desktop && online && !busy && !ciscoBusy && !confirming) void probe('signal')
   }, [unhealthy])
   useEffect(() => {
-    if (
-      !desktop ||
-      !live ||
-      pausedLive ||
-      suspended ||
-      reviewPending ||
-      bridge === 'fault' ||
-      busy ||
-      ciscoBusy ||
-      delay === null
-    )
-      return
-    const timer = setInterval(() => void probe(true, true), PROBE_INTERVAL)
-    return () => clearInterval(timer)
-  }, [desktop, live, config, busy, ciscoBusy, bridge, delay, pausedLive, reviewPending, suspended])
+    if (!desktop || !live || pausedLive || reviewPending || bridge === 'fault' || busy || ciscoBusy) return
+    const retry = suspended || delay === null
+    const trigger = retry ? 'retry' : confirming ? 'confirm' : 'periodic'
+    const interval = retry ? RECOVERY_INTERVAL : confirming ? CONFIRM_INTERVAL : PROBE_INTERVAL
+    let cancelled = false
+    const timer = setInterval(() => {
+      if (!cancelled && lastPlan.current === config && sameBinding(lastLive.current, live))
+        void probe(trigger)
+    }, interval)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [
+    desktop,
+    live,
+    config,
+    busy,
+    ciscoBusy,
+    bridge,
+    delay,
+    pausedLive,
+    reviewPending,
+    suspended,
+    confirming,
+  ])
 
   function changeRoute(route: number[], restart = false) {
     if (bridge === 'fault' || ciscoBusy || !route.length) return
@@ -1497,6 +1556,7 @@ export function usePilot(mode: Mode, env: Environment) {
     commandFailure.current = undefined
     setFault(undefined)
     setLive(undefined)
+    setConfirming(false)
     setPublished(undefined)
     setProxyProblem('')
     setDelay(undefined)
@@ -1580,6 +1640,7 @@ export function usePilot(mode: Mode, env: Environment) {
   }
   async function vpnRequest(action: 'connect' | 'disconnect' | 'settings', request: () => Promise<Cisco>) {
     if (ciscoBusy || locked.current) throw Error('session_busy')
+    setConfirming(false)
     recovery.current.reset()
     locked.current = true
     polling.current++
@@ -1725,6 +1786,7 @@ export function usePilot(mode: Mode, env: Environment) {
     proxyProblem,
     candidate,
     online,
+    confirming,
     live,
     delay,
     routeProblem,

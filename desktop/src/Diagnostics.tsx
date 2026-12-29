@@ -33,6 +33,7 @@ const operations: Record<string, Message> = {
   start: 'Запуск ядра',
   stop: 'Остановка ядра',
   probe: 'Проверка HTTPS',
+  observe: 'Фоновая проверка HTTPS',
   replace: 'Смена сервера',
   publish: 'Открытие прокси',
   unpublish: 'Закрытие прокси',

@@ -164,6 +164,7 @@ export const english = {
   'Запуск ядра': 'Start core',
   'Остановка ядра': 'Stop core',
   'Проверка HTTPS': 'HTTPS check',
+  'Фоновая проверка HTTPS': 'Background HTTPS check',
   'Смена сервера': 'Switch server',
   'Открытие прокси': 'Open proxy',
   'Закрытие прокси': 'Close proxy',
@@ -293,8 +294,8 @@ export const english = {
   'Состояние защиты неизвестно. Проверь диагностику или заверши сессию.':
     'Protection status unknown. Check diagnostics or end the session.',
   'Сначала подтверди порядок подключения на обзоре.': 'Confirm the connection order in Overview first.',
-  'Правила действуют. Передача приостановлена до ручной проверки HTTPS или смены сервера на обзоре.':
-    'Rules are active. Traffic is paused until you run an HTTPS check or switch servers in Overview.',
+  'Правила действуют. Передача приостановлена до успешной проверки HTTPS.':
+    'Rules are active. Traffic is paused until an HTTPS check succeeds.',
   'Для запуска перехвата проверь маршрут или смени сервер на обзоре.':
     'To start interception, check the route or switch servers in Overview.',
   'Правила обновляются сразу для новых соединений. Чтобы сменить путь для уже открытых соединений, перезапусти приложение.':
@@ -447,8 +448,10 @@ export const english = {
   'После проверки маршрута откроется локальный порт. Перехват работает, пока есть включённые правила «Через прокси». Чтобы остановить оба, поставь провайдеров на паузу или заверши сессию в настройках.':
     'The local port opens once WirePilot verifies the route. Interception runs while at least one Through proxy rule is enabled. To stop both, pause all providers or end the session in Settings.',
   'Проверка соединения': 'Connection check',
-  'На обзоре показано время до начала ответа по HTTPS. При подключении и раз в две минуты WirePilot запрашивает через провайдера www.gstatic.com/generate_204. Если соединение с сайтом установлено, но запрос завершился ошибкой, WirePilot проверит www.microsoft.com. После нескольких новых ошибок возможна внеочередная проверка. Если ни один сервер не ответил, повтори проверку вручную.':
-    'Overview shows the HTTPS time to first byte. At connection time and every two minutes, WirePilot requests www.gstatic.com/generate_204 through your provider. If the site connects but the request fails, WirePilot tries www.microsoft.com. Repeated errors can trigger an earlier check. If no server responds, retry manually.',
+  'На обзоре показано время до начала ответа по HTTPS. При подключении и примерно раз в две минуты WirePilot проверяет www.gstatic.com/generate_204 через провайдера, при сбое пробует www.microsoft.com. Ошибки соединения могут вызвать внеочередную проверку.':
+    'Overview shows the HTTPS time to first byte. On connection and about every two minutes, WirePilot checks www.gstatic.com/generate_204 through your provider. If that fails, it tries www.microsoft.com. Connection errors can trigger an earlier check.',
+  'Если автоматическая проверка не прошла, WirePilot через 15 секунд проверит текущий маршрут ещё раз. При повторном сбое он переключится на первый резерв, прошедший проверку. При запуске и ручной проверке поиск резерва может начаться сразу. Если все маршруты недоступны, WirePilot через 30 секунд снова проверит всю очередь, даже если автовозврат выключен.':
+    'If an automatic check fails, WirePilot checks the current route again after 15 seconds. If it fails again, WirePilot switches to the first backup that passes. On startup or during a manual check, WirePilot can try backups immediately. If all routes fail, it searches the whole queue again after 30 seconds, even with automatic return off.',
   Провайдеры: 'Providers',
   'Вставь ссылку или выбери файл, в том числе QR-код в PNG. Поиск на компьютере читает Hiddify, v2rayN и Clash Verge Rev':
     'Paste a link or choose a file, including a PNG QR code. WirePilot can find profiles from Hiddify, v2rayN and Clash Verge Rev',
@@ -774,14 +777,13 @@ export const english = {
   'Порт прокси открыт, перехват активен.': 'Proxy port open. Interception active.',
   'Порт прокси открыт.': 'Proxy port open.',
   'Перехват активен.': 'Interception active.',
-  'Проверь HTTPS вручную или смени сервер.': 'Check HTTPS manually or change servers.',
-  'Автопроверки приостановлены. Проверь маршрут вручную или смени сервер.':
-    'Automatic checks are paused. Check the route manually or change servers.',
+  'Повторная проверка через 15 с': 'Retrying in 15 seconds',
+  'WirePilot повторит проверку через 30 с.': 'WirePilot will retry in 30 seconds.',
   'Проверяю порт…': 'Checking port…',
   'Укажи порт': 'Set port',
   'Изменить порт': 'Change port',
-  'Время до начала ответа по HTTPS через провайдера. Проверяется раз в две минуты.':
-    'Time to first byte over HTTPS through the provider. Checked every two minutes.',
+  'Время до начала ответа по HTTPS через провайдера. При ручной проверке WirePilot может сразу перейти на резерв.':
+    'Time to first byte over HTTPS through the provider. A manual check can switch to a backup immediately.',
   'Проверить маршрут': 'Check route',
   'Проверяю HTTPS…': 'Checking HTTPS…',
   'Повторить HTTPS': 'Retry HTTPS',
@@ -1411,8 +1413,10 @@ export const english = {
   'Не удалось разрешить имя при проверке HTTPS.': 'DNS resolution failed during the HTTPS check.',
   'Ядро не смогло подтвердить доступность сервера.':
     'The core couldn’t confirm that the server is reachable.',
-  'Передача через сервер приостановлена до ручной проверки или смены сервера.':
-    'Traffic through this server is paused. Run a manual check or switch servers.',
+  'Передача через сервер приостановлена до успешной проверки.':
+    'Traffic through this server is paused until a check succeeds.',
+  'Пара ключей WireGuard уже используется. Выбери другой сервер.':
+    'This WireGuard key pair is already in use. Choose another server.',
   'TCP-порт 34010 остался занят после завершения процесса. Повтори попытку через несколько секунд.':
     'TCP port 34010 is still busy after the process stopped. Try again in a few seconds.',
   'Windows не разрешила открыть TCP-порт 34010.': 'Windows blocked access to TCP port 34010.',
@@ -1537,9 +1541,9 @@ export const english = {
     'over IPv4. Traffic may go directly if interception fails. Editing the rules will restart ProxyBridge.',
   'Язык интерфейса': 'Language',
   'Возврат к приоритетному провайдеру': 'Return to higher-priority providers',
-  'После трёх успешных проверок подряд': 'After three successful checks in a row',
-  'На обзоре выбери основного провайдера и добавь резервных по порядку. При сбое используется следующий в списке. По умолчанию WirePilot возвращается к провайдеру выше в списке после стабильных проверок. Порт HTTP и SOCKS5 выбирается автоматически, начиная с 2316.':
-    'Choose a primary provider on Overview and add backups in order. If a provider fails, WirePilot tries the next one. By default, it returns to a higher-priority provider once the connection is stable. WirePilot picks a free HTTP and SOCKS5 port starting at 2316.',
+  'После шести успешных проверок подряд': 'After six successful checks in a row',
+  'На обзоре выбери основного провайдера и добавь резервных по порядку. По умолчанию WirePilot возвращается к провайдеру выше в списке после шести успешных проверок подряд и финальной проверки перед переключением. Порт HTTP и SOCKS5 выбирается автоматически, начиная с 2316.':
+    'Choose a primary provider on Overview and add backups in order. By default, WirePilot returns to a higher-priority provider after six consecutive successful checks and a final check before switching. WirePilot picks a free HTTP and SOCKS5 port starting at 2316.',
   'Язык изменён только до закрытия приложения.': 'The language setting will only last until you quit.',
   'Не удалось изменить язык системного меню.': 'Could not change the system menu language.',
   'Период статистики': 'Time range',

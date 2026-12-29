@@ -507,7 +507,29 @@ test('failed listener start is retried on a fresh port, never on a partial or un
   assert.throws(() => binding({ ...status(first, BASE_PORT), source: other.sourceId }, [first]), /mismatch/)
 })
 
-test('automatic failover checks only ordered reserves on the same port and never calls release or direct', async () => {
+test('an observation only measures the same active endpoint, even with a full backup list', async () => {
+  const list = sampleProviders()
+  const active = expected(list[0])
+  const calls = []
+  const send = async (request) => {
+    calls.push(request)
+    throw Error('probe_dns')
+  }
+  assert.deepEqual(await checkRoute(send, list, active, undefined, 'observe'), {
+    live: active,
+    ms: null,
+    failure: 'probe_dns',
+  })
+  for (const stale of [[], list.slice(1), [{ ...list[0], selected: 99 }]]) {
+    await assert.rejects(checkRoute(send, stale, active, undefined, 'observe'), /settings_changed/)
+  }
+  assert.deepEqual(
+    calls.map(({ op, provider, port }) => [op, provider, port]),
+    [['observe', active.id, active.port]],
+  )
+})
+
+test('confirmed failover checks only ordered reserves on the same port and never calls release or direct', async () => {
   const list = sampleProviders()
   const active = expected(list[0])
   const calls = []
@@ -572,7 +594,7 @@ test('only new subscriptions try up to three nodes before a reserve and never by
     ['replace', second.id, second.selected],
   ])
   trace.length = 0
-  await assert.rejects(checkRoute(send, queue, expected(second), undefined, true), /config_rejected/)
+  await assert.rejects(checkRoute(send, queue, expected(second), undefined, 'edit'), /config_rejected/)
   assert.deepEqual(
     trace.map(([, id, index]) => [id, index]),
     [

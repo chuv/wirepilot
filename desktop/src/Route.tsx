@@ -15,6 +15,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  Clock,
   Plus,
   X,
   Power,
@@ -173,6 +174,8 @@ function DesktopHero({ p }: HeroProps) {
   const first = p.queue[0]
   const failed = !!live && (delay === null || p.suspended)
   const locked = !!busy || p.ciscoBusy || bridge === 'fault'
+  const retryHint =
+    failed && !locked && !p.pausedLive && !p.reviewPending ? t('WirePilot повторит проверку через 30 с.') : ''
   const addr = '127.0.0.1:' + port
   const proxyState = !p.proxyEnabled
     ? t('Выключен')
@@ -212,11 +215,12 @@ function DesktopHero({ p }: HeroProps) {
   function status() {
     if (bridge === 'fault') return t('Маршрут не подтверждён')
     if (busy === 'route') return t('Переключаю маршрут…')
-    if (busy === 'probe' && p.suspended) return t('Проверяю подключение…')
+    if (busy === 'probe' && (p.suspended || p.confirming)) return t('Проверяю подключение…')
     if (p.suspended) return t('Передача приостановлена')
     if (busy === 'startup' || (busy && !online && !failed)) return t('Проверяю подключение…')
     if (live && delay === undefined) return t('Маршрут не подтверждён')
     if (failed) return t('Маршрут недоступен')
+    if (p.confirming) return t('Повторная проверка через 15 с')
     if (online) return backup ? t('Работает резерв') : t('Подключено')
     return t('Нет подключения')
   }
@@ -238,13 +242,12 @@ function DesktopHero({ p }: HeroProps) {
                     : bridge === 'active'
                       ? t('Перехват активен.')
                       : '',
-                t('Проверь HTTPS вручную или смени сервер.'),
+                retryHint,
               ]
                 .filter(Boolean)
                 .join(' ')
             : failed
-              ? (p.routeProblem ? p.routeProblem + ' ' : '') +
-                t('Автопроверки приостановлены. Проверь маршрут вручную или смени сервер.')
+              ? [p.routeProblem, retryHint].filter(Boolean).join(' ')
               : ''
   return (
     <>
@@ -252,8 +255,8 @@ function DesktopHero({ p }: HeroProps) {
         <NetworkMap active={online} />
         <div className="hero-content">
           <div className="link-details">
-            <div className="hero-top">
-              <i className="dot glow" />
+            <div className={'hero-top' + (p.confirming ? ' warn' : '')}>
+              {p.confirming ? <Clock size={14} aria-hidden="true" /> : <i className="dot glow" />}
               {status()}
             </div>
             <div className={'address' + (!port ? ' pending' : '') + (!published ? ' inactive' : '')}>
@@ -284,7 +287,7 @@ function DesktopHero({ p }: HeroProps) {
                     className="text-btn check-https"
                     disabled={locked || p.pausedLive}
                     title={t(
-                      'Время до начала ответа по HTTPS через провайдера. Проверяется раз в две минуты.',
+                      'Время до начала ответа по HTTPS через провайдера. При ручной проверке WirePilot может сразу перейти на резерв.',
                     )}
                     aria-label={t('Проверить маршрут')}
                     onClick={() => void p.probe()}
@@ -292,7 +295,7 @@ function DesktopHero({ p }: HeroProps) {
                     <Activity size={15} />
                     {busy === 'probe'
                       ? t('Проверяю HTTPS…')
-                      : p.suspended
+                      : p.suspended || p.confirming
                         ? t('Повторить HTTPS')
                         : delay
                           ? 'HTTPS · ' + delay + (' ' + t('мс'))
@@ -604,7 +607,7 @@ export function Priority({ p, catalog, add, nodes }: Controls) {
         <div className="option">
           <span>
             {t('Возврат к приоритетному провайдеру')}
-            <small>{t('После трёх успешных проверок подряд')}</small>
+            <small>{t('После шести успешных проверок подряд')}</small>
           </span>
           <Switch
             label={t('Возврат к приоритетному провайдеру')}
